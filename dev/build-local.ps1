@@ -27,6 +27,12 @@ foreach ($relative in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'local-i
     [IO.File]::Copy($from, $into, $true)
 }
 
+$radarPatch = Join-Path $PSScriptRoot 'radar-holten-estate.patch'
+& git -C $workspace apply --reverse --check -- $radarPatch 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Git-Checked $workspace @('apply', '--', $radarPatch)
+}
+
 $snapshot = Git-Checked $deved @('rev-parse', 'HEAD')
 $release = & (Join-Path $workspace 'build.ps1') -Configuration Release
 $runtime = $release | Select-Object -Last 1

@@ -1,0 +1,308 @@
+diff --git a/Plugins/Radar/HoltenEstateStairs.cs b/Plugins/Radar/HoltenEstateStairs.cs
+new file mode 100644
+--- /dev/null
++++ b/Plugins/Radar/HoltenEstateStairs.cs
+@@ -0,0 +1,36 @@
++namespace Radar
++{
++    using System;
++    using System.Collections.Generic;
++    using System.Linq;
++    using System.Numerics;
++
++    internal sealed class HoltenEstateStairs
++    {
++        internal const string AreaId = "P1_6";
++        internal const string Name = "Boss stairs";
++        internal const string CacheKey = "holten-estate|boss-stairs";
++
++        private const string Up = "Metadata/Terrain/Maps/Derelict/Tiles/StairsUp_01.tdtx:2-y:3";
++        private const string Down = "Metadata/Terrain/Maps/Derelict/Tiles/HoltenBossStairsDown_01.tdtx:";
++        private Dictionary<string, List<Vector2>>? terrain;
++        private Vector2[] approaches = [];
++
++        // The campaign's boss_entrance_upstairs room uses the multi-cell Down tile.
++        // Its 0:0 anchor is a corner of the model, not the stair approach.
++        internal static bool IsStairTile(string key) =>
++            key.Equals(Up, StringComparison.OrdinalIgnoreCase) ||
++            key.StartsWith(Down, StringComparison.OrdinalIgnoreCase);
++
++        internal Vector2[] GetApproaches(Dictionary<string, List<Vector2>> tiles)
++        {
++            if (this.terrain != tiles)
++            {
++                this.terrain = tiles;
++                this.approaches = tiles.Where(tile => IsStairTile(tile.Key)).SelectMany(tile => tile.Value).Distinct().ToArray();
++            }
++
++            return this.approaches;
++        }
++    }
++}
+diff --git a/Plugins/Radar/LineWalker.cs b/Plugins/Radar/LineWalker.cs
+--- a/Plugins/Radar/LineWalker.cs
++++ b/Plugins/Radar/LineWalker.cs
+@@ -26,17 +26,15 @@
+             int y,
+             HashSet<(int, int)>? doorOverrides = null)
+         {
++            if (bytesPerRow <= 0 || x < 0 || y < 0 || x / 2 >= bytesPerRow || y >= walkableData.Length / bytesPerRow)
++                return false;
++
+             if (doorOverrides != null && doorOverrides.Contains((x, y)))
+             {
+                 return true;
+             }
+ 
+             var byteIndex = (y * bytesPerRow) + (x / 2);
+-
+-            if ((uint)byteIndex >= (uint)walkableData.Length)
+-            {
+-                return false;
+-            }
+ 
+             var shift = ((x & 1) == 0) ? 0 : 4;
+             var value = (walkableData[byteIndex] >> shift) & 0xF;
+diff --git a/Plugins/Radar/Pathfinder.cs b/Plugins/Radar/Pathfinder.cs
+--- a/Plugins/Radar/Pathfinder.cs
++++ b/Plugins/Radar/Pathfinder.cs
+@@ -112,44 +112,76 @@
+                 }
+             }
+ 
+-            // Already there
+-            if (startX == endX && startY == endY)
+-            {
+-                return new List<Vector2> { new(startX, startY) };
+-            }
+-
++            var rawPath = Search(walkableData, bytesPerRow, startX, startY,
++                (x, y) => Vector2.Distance(new(x, y), new(endX, endY)), doorOverrides, maxIterations);
++            return rawPath == null ? null : SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
++        }
++
++        // Terrain POIs are tile origins. The closest accessible approach can be anywhere
++        // on the tile, and a different side of the tile can be in a disconnected room.
++        internal static List<Vector2>? FindPathToTiles(
++            byte[] walkableData, int bytesPerRow, Vector2 start, IReadOnlyList<Vector2> tiles,
++            int tileSize, HashSet<(int, int)>? doorOverrides)
++        {
++            if (tiles.Count == 0 || tileSize <= 0) return null;
++            var startX = (int)Math.Round(start.X);
++            var startY = (int)Math.Round(start.Y);
++            if (!TryFindNearestWalkable(walkableData, bytesPerRow, startX, startY, doorOverrides,
++                    out startX, out startY, maxRadius: 3))
++                return null;
++
++            float ToClosestTile(int x, int y)
++            {
++                float nearest = float.PositiveInfinity;
++                foreach (var tile in tiles)
++                {
++                    var dx = x - Math.Clamp(x, tile.X, tile.X + tileSize - 1);
++                    var dy = y - Math.Clamp(y, tile.Y, tile.Y + tileSize - 1);
++                    nearest = Math.Min(nearest, dx * dx + dy * dy);
++                    if (nearest == 0) break;
++                }
++                return MathF.Sqrt(nearest);
++            }
++
++            if (ToClosestTile(startX, startY) > DefaultMaxDistance) return null;
++            var route = Search(walkableData, bytesPerRow, startX, startY,
++                ToClosestTile, doorOverrides, DefaultMaxIterations);
++            if (route == null || route.Count < 3) return route;
++
++            // Keep the exact grid route while collapsing straight runs for rendering.
++            var result = new List<Vector2> { route[0] };
++            for (int i = 1; i < route.Count - 1; i++)
++                if (route[i] - route[i - 1] != route[i + 1] - route[i]) result.Add(route[i]);
++            result.Add(route[^1]);
++            return result;
++        }
++
++        private static List<Vector2>? Search(byte[] walkableData, int bytesPerRow, int startX, int startY,
++            Func<int, int, float> heuristic, HashSet<(int, int)>? doorOverrides, int maxIterations)
++        {
+             var startKey = (startX, startY);
+-            var goalKey = (endX, endY);
+ 
+             // A* data structures
+             var openSet = new PriorityQueue<(int x, int y), float>();
+             var cameFrom = new Dictionary<(int x, int y), (int x, int y)>();
+             var gScore = new Dictionary<(int x, int y), float>();
+ 
+-            float Heuristic(int x, int y)
+-            {
+-                var dx = endX - x;
+-                var dy = endY - y;
+-                return MathF.Sqrt((dx * dx) + (dy * dy));
+-            }
+-
+             gScore[startKey] = 0f;
+-            openSet.Enqueue(startKey, Heuristic(startX, startY));
++            openSet.Enqueue(startKey, heuristic(startX, startY));
+ 
+             var iterations = 0;
+ 
+-            while (openSet.Count > 0 && iterations < maxIterations)
++            while (iterations < maxIterations && openSet.TryDequeue(out var current, out float priority))
+             {
+                 iterations++;
+-                var current = openSet.Dequeue();
+-
+-                if (current == goalKey)
+-                {
+-                    var rawPath = ReconstructPath(cameFrom, current, startKey);
+-                    return SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
+-                }
+-
+                 var currentG = gScore[current];
++                float remaining = heuristic(current.x, current.y);
++                if (priority > currentG + remaining) continue;
++
++                if (remaining == 0)
++                {
++                    return ReconstructPath(cameFrom, current, startKey);
++                }
+ 
+                 // Expand neighbors
+                 foreach (var (dx, dy, moveCost) in Neighbors)
+@@ -183,7 +215,7 @@
+                     {
+                         cameFrom[neighborKey] = current;
+                         gScore[neighborKey] = tentativeG;
+-                        var fScore = tentativeG + Heuristic(nx, ny);
++                        var fScore = tentativeG + heuristic(nx, ny);
+                         openSet.Enqueue(neighborKey, fScore);
+                     }
+                 }
+diff --git a/Plugins/Radar/Radar.cs b/Plugins/Radar/Radar.cs
+--- a/Plugins/Radar/Radar.cs
++++ b/Plugins/Radar/Radar.cs
+@@ -42,6 +42,7 @@
+         // terrain variants) live under this folder; matching the prefix combines them all.
+         private const string RunestoneTgtPrefix = "Metadata/Terrain/Leagues/Expedition/Tiles/CampaignRunes/";
+ 
++        private readonly HoltenEstateStairs holtenEstateStairs = new();
+         private readonly string delveChestStarting = "Metadata/Chests/DelveChests/";
+         private readonly Dictionary<uint, string> delveChestCache = new();
+ 
+@@ -795,6 +796,8 @@
+             var actualPlayerPos = new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y);
+             var pPos = actualPlayerPos;
+             var gridHeightData = currentAreaInstance.GridHeightData;
++            var drawHoltenStairs = showSmooth && this.currentAreaName == HoltenEstateStairs.AreaId;
++            int tileSize = GameOffsets.Objects.States.InGameState.TileStructure.TileToGridConversion;
+ 
+             // Build door-override map: open doors force their cells to walkable
+             var doorOverrides = LineWalker.BuildDoorOverrideMap(currentAreaInstance);
+@@ -835,6 +838,11 @@
+             {
+                 foreach (var tile in tileDict)
+                 {
++                    if (drawHoltenStairs && HoltenEstateStairs.IsStairTile(tile.Key))
++                    {
++                        continue;
++                    }
++
+                     if (currentAreaInstance.TgtTilesLocations.TryGetValue(tile.Key, out var locations))
+                     {
+                         var legendIcon = this.Settings.ShowRouteLegend ? this.GetTerrainRouteIcon(tile.Key, tile.Value) : null;
+@@ -858,7 +866,10 @@
+                 CollectFrom(importantTgtsOfAllAreas, "common");
+             }
+ 
+-            if (poiSnapshot.Count == 0)
++            var holtenApproaches = drawHoltenStairs
++                ? this.holtenEstateStairs.GetApproaches(currentAreaInstance.TgtTilesLocations)
++                : Array.Empty<Vector2>();
++            if (poiSnapshot.Count == 0 && holtenApproaches.Length == 0)
+             {
+                 return;
+             }
+@@ -888,6 +899,8 @@
+                     var doors = doorOverrides;
+                     var segs = forceFull ? 0 : this.Settings.PathRecomputeSegments;
+                     var oldCache = this.poiPathCache;
++                    var areaAddress = currentAreaInstance.Address;
++                    var areaHash = currentAreaInstance.AreaHash;
+                     this.pendingPathTask = Task.Run(() =>
+                     {
+                         var newCache = new Dictionary<string, List<Vector2>?>();
+@@ -897,8 +910,16 @@
+                             newCache[key] = ComputePath(wd, bpr, pp, pos, doors, prev, segs);
+                         }
+ 
++                        if (holtenApproaches.Length > 0)
++                        {
++                            newCache[HoltenEstateStairs.CacheKey] = Pathfinder.FindPathToTiles(
++                                wd, bpr, pp, holtenApproaches, tileSize, doors);
++                        }
++
+                         // Atomically swap the cache — render thread sees old or new, never torn
+-                        Interlocked.Exchange(ref this.poiPathCache, newCache);
++                        var current = Core.States.InGameStateObject.CurrentAreaInstance;
++                        if (current.Address == areaAddress && current.AreaHash == areaHash)
++                            Interlocked.Exchange(ref this.poiPathCache, newCache);
+                     });
+                 }
+             }
+@@ -960,25 +981,39 @@
+                     cachedPath != null && cachedPath.Count > 1)
+                 {
+                     this.AddRouteLegendEntry(name, paletteColor, icon);
+-                    var prevScreen = playerScreen;
+-                    for (var pi = 1; pi < cachedPath.Count; pi++)
+-                    {
+-                        var pt = cachedPath[pi];
+-                        float ptHeight = 0;
+-                        var ix = (int)pt.X;
+-                        var iy = (int)pt.Y;
+-                        if (ix >= 0 && ix < gridHeightData[0].Length &&
+-                            iy >= 0 && iy < gridHeightData.Length)
+-                        {
+-                            ptHeight = gridHeightData[iy][ix];
+-                        }
+-
+-                        var ptFpos = Helper.DeltaInWorldToMapDelta(pt - trackingPos, -trackingHeight + ptHeight);
+-                        var ptScreen = mapCenter + ptFpos;
+-                        fgDraw.AddLine(prevScreen, ptScreen, paletteColor, thickness + 1f);
+-                        prevScreen = ptScreen;
+-                    }
+-                }
++                    DrawPath(cachedPath, playerScreen, paletteColor);
++                }
++            }
++
++            if (holtenApproaches.Length > 0 &&
++                this.poiPathCache.TryGetValue(HoltenEstateStairs.CacheKey, out var stairPath) &&
++                stairPath is { Count: > 1 } &&
++                Vector2.DistanceSquared(stairPath[0], pPos) <= 2 * tileSize * tileSize)
++            {
++                var color = poiPalette[poiColorIndex % poiPalette.Length];
++                this.AddRouteLegendEntry(HoltenEstateStairs.Name, color, this.Settings.BaseIcons["Stairs"]);
++                // Start at the last computed cell. Joining the current position directly to
++                // the next cached turn could draw through a wall after rounding a corner.
++                DrawPath(stairPath, Project(stairPath[0]), color);
++            }
++
++            void DrawPath(List<Vector2> path, Vector2 previous, uint color)
++            {
++                for (int i = 1; i < path.Count; i++)
++                {
++                    var next = Project(path[i]);
++                    fgDraw.AddLine(previous, next, color, thickness + 1f);
++                    previous = next;
++                }
++            }
++
++            Vector2 Project(Vector2 point)
++            {
++                var x = (int)point.X;
++                var y = (int)point.Y;
++                float height = (uint)y < (uint)gridHeightData.Length && (uint)x < (uint)gridHeightData[y].Length
++                    ? gridHeightData[y][x] : 0;
++                return mapCenter + Helper.DeltaInWorldToMapDelta(point - trackingPos, height - trackingHeight);
+             }
+         }
+ 
