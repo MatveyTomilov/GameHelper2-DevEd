@@ -10,6 +10,9 @@ public sealed class ExchangeTraderSettings : IPSettings
     public bool UseMinimumStackValue = true;
     public decimal MinimumStackSaleValue = 5m;
     public SettlementCurrency ThresholdCurrency = SettlementCurrency.Exalted;
+    public int SessionGoldBudget = 120_000;
+    public int MaxRelistsPerProduct = 1;
+    public bool RelistPreviousReturns;
     public Dictionary<string, string> ExcludedItems = new(StringComparer.Ordinal);
     public Dictionary<string, string> ExcludedStashTabs = new(StringComparer.Ordinal);
     public string Reserves = string.Empty;
@@ -38,6 +41,8 @@ public sealed class ExchangeTraderSettings : IPSettings
             throw new ArgumentException("Демпинг должен быть от 0 до 50%.");
         if (UseMinimumStackValue && MinimumStackSaleValue <= 0)
             throw new ArgumentException("Укажите положительную минимальную стоимость стака или отключите порог.");
+        if (SessionGoldBudget < 0 || MaxRelistsPerProduct < 0)
+            throw new ArgumentException("Бюджет золота и число перевыставлений должны быть неотрицательными.");
 
         var rules = ExcludedItems.Keys.Concat(LegacyExclusions).Select(key => new CurrencyRule(key, 0, true)).ToList();
         foreach (string text in Lines(Reserves))
@@ -49,7 +54,8 @@ public sealed class ExchangeTraderSettings : IPSettings
             rules.Add(new(parts[0], reserve, false));
         }
         return new(Settlement, (int)Math.Round(UndercutPercent * 100), rules,
-            ExcludedStashTabs.Keys.ToHashSet(StringComparer.Ordinal), UseMinimumStackValue ? MinimumStackSaleValue : 0, ThresholdCurrency);
+            ExcludedStashTabs.Keys.ToHashSet(StringComparer.Ordinal), UseMinimumStackValue ? MinimumStackSaleValue : 0, ThresholdCurrency,
+            SessionGoldBudget, MaxRelistsPerProduct, RelistPreviousReturns);
     }
 
     internal string[] LegacyExclusions => Lines(Exclusions);

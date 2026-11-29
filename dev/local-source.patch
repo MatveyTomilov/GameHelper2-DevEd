@@ -1,0 +1,1612 @@
+diff --git a/GameHelper/GameHelper.csproj b/GameHelper/GameHelper.csproj
+index ee6aa3b04463fb7a39e935549b3d1d13df4b7b3b..c5912891e0f2038c8c25913309ed36f1264adcd4 100644
+--- a/GameHelper/GameHelper.csproj
++++ b/GameHelper/GameHelper.csproj
+@@ -62,6 +62,8 @@
+   <ItemGroup>
+     <ProjectReference Include="..\GameOffsets\GameOffsets.csproj" />
+     <InternalsVisibleTo Include="ExchangeTrader" />
++    <InternalsVisibleTo Include="AutoBuild" />
++    <InternalsVisibleTo Include="ExperienceTracker" />
+   </ItemGroup>
+ 
+   <Target Name="DeleteDebugSymbolFiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
+diff --git a/GameHelper/GameOverlay.cs b/GameHelper/GameOverlay.cs
+index e8a8b63c2bf6f5457a01f59ba9d22325b2427c1e..4fa62fd89c7789a119f4d2d2ccfc4ce8aeda5a89 100644
+--- a/GameHelper/GameOverlay.cs
++++ b/GameHelper/GameOverlay.cs
+@@ -6,6 +6,8 @@ namespace GameHelper
+ {
+     using System;
+     using System.Collections.Generic;
++    using System.IO;
++    using System.Runtime.InteropServices;
+     using System.Threading.Tasks;
+     using ClickableTransparentOverlay;
+     using Coroutine;
+@@ -19,12 +21,22 @@ namespace GameHelper
+     /// <inheritdoc />
+     public sealed class GameOverlay : Overlay
+     {
++        private const uint WmMouseActivate = 0x0021;
++        private const uint WmClose = 0x0010;
++        private const uint WmNcDestroy = 0x0082;
++        private const int MaNoActivate = 3;
++
++        private readonly WindowSubclass windowSubclass;
++        private nint focusWindowToPreserve;
++        private bool closeRequested;
++
+         /// <summary>
+         ///     Initializes a new instance of the <see cref="GameOverlay" /> class.
+         /// </summary>
+         internal GameOverlay(string windowTitle)
+             : base(windowTitle, true, 3840, 2160)
+         {
++            this.windowSubclass = this.HandleOverlayWindowMessage;
+             CoroutineHandler.Start(this.UpdateOverlayBounds(), priority: int.MaxValue);
+             SettingsWindow.InitializeCoroutines();
+             PerformanceStats.InitializeCoroutines();
+@@ -45,6 +57,9 @@ namespace GameHelper
+         /// </summary>
+         public ImFontPtr[]? Fonts { get; private set; }
+ 
++        internal bool IsForeground => this.window is { } overlay &&
++            overlay.Handle != 0 && GetForegroundWindow() == overlay.Handle;
++
+         /// <inheritdoc />
+         public override async Task Run()
+         {
+@@ -72,13 +87,32 @@ namespace GameHelper
+ 
+             UniversalFont.ApplyFromSettings();
+ 
++            if (!SetWindowSubclass(this.window.Handle, this.windowSubclass, 0, 0))
++            {
++                Console.WriteLine("[GameOverlay] Could not preserve game focus for overlay controls.");
++            }
++
+             PManager.InitializePlugins();
++            GitHubUpdatePanel.SignalReady();
+             return Task.CompletedTask;
+         }
+ 
++        /// <summary>
++        ///     Lets the current ImGui window handle mouse clicks without activating the overlay.
++        ///     Call from a mouse-only window between Begin and End.
++        /// </summary>
++        internal void KeepGameFocusWhileHovered()
++        {
++            if (ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows))
++            {
++                this.focusWindowToPreserve = Core.Process.Information?.MainWindowHandle ?? 0;
++            }
++        }
++
+         /// <inheritdoc />
+         protected override void Render()
+         {
++            this.focusWindowToPreserve = 0;
+             PerformanceProfiler.StartFrame();
+ 
+             try { CoroutineHandler.Tick(ImGui.GetIO().DeltaTime); }
+@@ -96,12 +130,74 @@ namespace GameHelper
+             try { CoroutineHandler.RaiseEvent(GameHelperEvents.OnPostRender); }
+             catch (Exception ex) { Console.WriteLine($"[GameOverlay.Render.OnPostRender] {ex}"); }
+ 
+-            if (!Core.GHSettings.IsOverlayRunning)
++            if (this.closeRequested || !Core.GHSettings.IsOverlayRunning)
+             {
+-                this.Close();
++                this.closeRequested = false;
++                Core.GHSettings.IsOverlayRunning = true;
++                if (SaveProfileBeforeClose())
++                {
++                    this.Close();
++                }
+             }
+         }
+ 
++        private static bool SaveProfileBeforeClose()
++        {
++            try
++            {
++                JsonHelper.SafeToFile(Core.GHSettings, State.CoreSettingFile);
++                PManager.SavePluginMetadata();
++                const string layout = "imgui.ini";
++                var temporaryLayout = layout + ".tmp";
++                File.WriteAllText(temporaryLayout, ImGui.SaveIniSettingsToMemory());
++                File.Move(temporaryLayout, layout, overwrite: true);
++                return PManager.SavePluginSettings();
++            }
++            catch (Exception ex)
++            {
++                Console.Error.WriteLine($"[GameOverlay] Close cancelled: could not save the profile: {ex}");
++                return false;
++            }
++        }
++
++        private nint HandleOverlayWindowMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
++        {
++            if (message == WmClose)
++            {
++                this.closeRequested = true;
++                return 0;
++            }
++
++            if (message == WmMouseActivate && this.focusWindowToPreserve != 0 &&
++                GetForegroundWindow() == this.focusWindowToPreserve)
++            {
++                return MaNoActivate;
++            }
++
++            if (message == WmNcDestroy)
++            {
++                RemoveWindowSubclass(hwnd, this.windowSubclass, id);
++            }
++
++            return DefSubclassProc(hwnd, message, wParam, lParam);
++        }
++
++        private delegate nint WindowSubclass(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
++
++        [DllImport("comctl32.dll")]
++        [return: MarshalAs(UnmanagedType.Bool)]
++        private static extern bool SetWindowSubclass(nint hwnd, WindowSubclass callback, nuint id, nuint data);
++
++        [DllImport("comctl32.dll")]
++        [return: MarshalAs(UnmanagedType.Bool)]
++        private static extern bool RemoveWindowSubclass(nint hwnd, WindowSubclass callback, nuint id);
++
++        [DllImport("comctl32.dll")]
++        private static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
++
++        [DllImport("user32.dll")]
++        private static extern nint GetForegroundWindow();
++
+         private IEnumerator<Wait> UpdateOverlayBounds()
+         {
+             while (true)
+diff --git a/GameHelper/GameProcess.cs b/GameHelper/GameProcess.cs
+index 668c5866409b2b866e2e14223111217d9c9f77d4..8d817335fdea77fb7958962342ac8b793ea2d6a4 100644
+--- a/GameHelper/GameProcess.cs
++++ b/GameHelper/GameProcess.cs
+@@ -80,6 +80,11 @@ namespace GameHelper
+         /// </summary>
+         public bool Foreground { get; private set; }
+ 
++        /// <summary>
++        ///     Gets whether the game or its overlay has focus. Use for rendering only.
++        /// </summary>
++        public bool IsGameOrOverlayForeground => this.Foreground || Core.Overlay?.IsForeground == true;
++
+         /// <summary>
+         ///     Gets the game size and position with respect to the monitor screen.
+         /// </summary>
+diff --git a/GameHelper/Localization/de-DE.json b/GameHelper/Localization/de-DE.json
+index 90018228dc949e3634502e76bfe936588f86efc3..d9bda77e50c5ae0640dc0e3485174446bf5633ec 100644
+--- a/GameHelper/Localization/de-DE.json
++++ b/GameHelper/Localization/de-DE.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "Um",
+   "settings.about.scam": "Dies ist kostenlose Software. Wenn Sie eine Kopie gekauft haben, wurden Sie betrogen",
+   "settings.about.version": "Für PoE2 0.5.5g",
+-  "settings.about.zero_day": "Der Entwickler von Zero Day ist Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "Offset-Updater ist Arsenic, Nabeora, Lafko",
+-  "settings.about.discord": "Der offizielle GameHelper2 Discord ist https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "Entwicklung der DevEd-Version — MatveyTomilov",
+   "settings.about.disclaimer": "Der Entwickler dieser Software ist nicht verantwortlich für Verluste, die durch die Verwendung dieser Software entstehen können. Die Nutzung dieser Software erfolgt auf eigene Gefahr.",
+   "settings.nearby.title": "Nearby Monster Config",
+   "settings.nearby.small_range": "Kleines Sortiment",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "Um den Pfad herauszufinden, öffnen Sie bitte DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Click Path -> siehe Objektpfad in der Spielwelt",
+   "settings.object.path": "Objektpfad",
+   "settings.input.title": "Eingabekonfiguration",
++  "npc.enable": "NPC-Dialoge überspringen und Quests annehmen (Esc)",
++  "npc.tooltip": "Belohnungen und andere Dialogoptionen bitte selbst wählen.",
++  "npc.waiting_game": "Warte auf das Spiel.",
++  "npc.checking": "Spielversion wird geprüft.",
++  "npc.mismatch": "Für diese Spielversion müssen die Dialoge erneut geprüft werden.",
++  "npc.file_error": "Die Spieldatei kann nicht gelesen werden. Neuer Versuch in 10 Sekunden.",
++  "npc.busy": "Pausiert, während ein anderes Plugin das Spiel steuert.",
++  "npc.confirming": "Esc gesendet. Warte auf den Dialogwechsel.",
++  "npc.advanced": "Der vorherige Dialog wurde fortgesetzt oder geschlossen.",
++  "npc.manual": "Der Dialog ist unverändert. Bitte manuell fortfahren.",
++  "npc.waiting": "Warte auf einen NPC-Dialog.",
+   "settings.input.key_timeout": "Schlüssel-Timeout",
+   "settings.input.key_timeout.tooltip": "Wenn GameOverlay im Spiel eine Taste drückt, muss die Taste zum GGG-Server gehen, damit es funktioniert. Dieser Vorgang benötigt Zeit, die Ihrer Latenz x 3 entspricht. Während dieser Zeit drückt GameOverlay diese Taste möglicherweise erneut. Stellen Sie den Schlüssel-Timeout-Wert auf Latenz x 3 ein, damit dies nicht passiert. z.B. Stellen Sie für eine Latenz von 30 ms den Wert auf 90 ms ein. Gehen Sie außerdem nicht unter 60 (aufgrund von Server-Ticks), egal wie gut Ihre Latenz ist.",
+   "settings.input.settings_window_key": "Fenstertaste „Einstellungen“.",
+diff --git a/GameHelper/Localization/en-US.json b/GameHelper/Localization/en-US.json
+index 36cbe9b0b38c28d58d6c2ea3eca196f8589b7ee3..ca64d00b30ac7301e75eedb02241405c8f2a764d 100644
+--- a/GameHelper/Localization/en-US.json
++++ b/GameHelper/Localization/en-US.json
+@@ -15,6 +15,13 @@
+   "settings.menu.hide_show": "Hide/show menu: {0}",
+   "settings.debug.imgui_demo": "ImGui Demo",
+   "settings.tabs.general": "General",
++  "settings.update.button": "Update from GitHub and restart",
++  "settings.update.checking": "Checking GitHub for updates…",
++  "settings.update.downloading": "Downloading and verifying {0}…",
++  "settings.update.restarting": "Saving settings and restarting GH2…",
++  "settings.update.current": "This build is up to date.",
++  "settings.update.updated": "Updated to {0}. Settings restored.",
++  "settings.update.error": "Update failed. {0}",
+   "settings.tabs.plugins": "Plugins",
+   "settings.navigation.core": "Core",
+   "settings.navigation.plugin_settings": "Plugin Settings",
+@@ -45,11 +52,11 @@
+   "settings.filters.subtitle": "Advanced entity filters. Change zone or restart after edits.",
+   "settings.advanced.title": "Advanced",
+   "settings.about.title": "About",
+-  "settings.about.scam": "This is free software, if you purchased a copy you have been scammed",
++  "settings.about.scam": "GameHelper2 DevEd is free software.",
+   "settings.about.version": "For PoE2 0.5.5g",
+-  "settings.about.zero_day": "Zero Day developer is Kronos",
+-  "settings.about.offset": "Offset updater is Arsenic, Nabeora, Lafko",
+-  "settings.about.discord": "Official GameHelper2 Discord is https://discord.gg/864GyuM5S",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
++  "settings.about.offset": "Game offsets — Arsenic, Nabeora, Lafko",
++  "settings.about.deved_author": "DevEd developer — MatveyTomilov",
+   "settings.about.disclaimer": "Developer of this software is not responsible for any loss that may happen due to the usage of this software. Use this software at your own risk.",
+   "settings.nearby.title": "Nearby Monster Config",
+   "settings.nearby.small_range": "Small Range",
+@@ -90,6 +97,17 @@
+   "settings.object.tooltip": "In order to figure out the path, please open DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Click Path -> see objects path in the game world",
+   "settings.object.path": "Object Path",
+   "settings.input.title": "Input Config",
++  "npc.enable": "Skip NPC dialogue and accept quests (Esc)",
++  "npc.tooltip": "Choose rewards and other dialogue options manually.",
++  "npc.waiting_game": "Waiting for the game.",
++  "npc.checking": "Checking the game version.",
++  "npc.mismatch": "This game version requires a new dialogue check.",
++  "npc.file_error": "Cannot read the game executable. Retrying in 10 seconds.",
++  "npc.busy": "Paused while another plugin uses game input.",
++  "npc.confirming": "Escape sent. Waiting for the dialogue to change.",
++  "npc.advanced": "The previous dialogue changed or closed.",
++  "npc.manual": "The dialogue did not advance. Continue manually.",
++  "npc.waiting": "Waiting for an NPC dialogue.",
+   "settings.input.key_timeout": "Key Timeout",
+   "settings.input.key_timeout.tooltip": "When GameOverlay press a key in the game, the key has to go to the GGG server for it to work. This process takes time equal to your latency x 3. During this time GameOverlay might press that key again. Set the key timeout value to latency x 3 so this doesn't happen. e.g. for 30ms latency, set it to 90ms. Also, do not go below 60 (due to server ticks), no matter how good your latency is.",
+   "settings.input.settings_window_key": "Settings Window Key",
+diff --git a/GameHelper/Localization/es-ES.json b/GameHelper/Localization/es-ES.json
+index a2875ee71e7c4d4b1624b5c34bc40f6c875211c2..4c10b9455e66ed3afe60f4269ed979d2bbd74f22 100644
+--- a/GameHelper/Localization/es-ES.json
++++ b/GameHelper/Localization/es-ES.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "Acerca de",
+   "settings.about.scam": "Este es un software gratuito, si compraste una copia has sido estafado",
+   "settings.about.version": "Para PoE2 0.5.5g",
+-  "settings.about.zero_day": "El desarrollador de Zero Day es Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "El actualizador de compensación es Arsenic, Nabeora, Lafko",
+-  "settings.about.discord": "La discordia oficial de GameHelper2 es https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "Desarrollo de DevEd — MatveyTomilov",
+   "settings.about.disclaimer": "El desarrollador de este software no es responsable de ninguna pérdida que pueda ocurrir debido al uso de este software. Utilice este software bajo su propia responsabilidad.",
+   "settings.nearby.title": "Configuración de monstruo cercano",
+   "settings.nearby.small_range": "Gama pequeña",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "Para descubrir la ruta, abra DV -> Estados -> InGameState -> CurrentAreaInstance -> Awake Entities -> Haga clic en Ruta -> ver la ruta de los objetos en el mundo del juego",
+   "settings.object.path": "Ruta del objeto",
+   "settings.input.title": "Configuración de entrada",
++  "npc.enable": "Omitir diálogos con PNJ y aceptar misiones (Esc)",
++  "npc.tooltip": "Elige manualmente las recompensas y otras opciones del diálogo.",
++  "npc.waiting_game": "Esperando al juego.",
++  "npc.checking": "Comprobando la versión del juego.",
++  "npc.mismatch": "Es necesario verificar los diálogos en esta versión del juego.",
++  "npc.file_error": "No se puede leer el ejecutable del juego. Se reintentará en 10 segundos.",
++  "npc.busy": "En pausa mientras otro complemento controla el juego.",
++  "npc.confirming": "Se envió Esc. Esperando a que cambie el diálogo.",
++  "npc.advanced": "El diálogo anterior avanzó o se cerró.",
++  "npc.manual": "El diálogo no avanzó. Continúa manualmente.",
++  "npc.waiting": "Esperando un diálogo con un PNJ.",
+   "settings.input.key_timeout": "Tiempo de espera clave",
+   "settings.input.key_timeout.tooltip": "Cuando GameOverlay presiona una tecla en el juego, la clave debe ir al servidor GGG para que funcione. Este proceso lleva un tiempo igual a tu latencia x 3. Durante este tiempo, GameOverlay puede presionar esa tecla nuevamente. Establezca el valor del tiempo de espera clave en latencia x 3 para que esto no suceda. p.ej. para una latencia de 30 ms, configúrelo en 90 ms. Además, no baje de 60 (debido a los ticks del servidor), sin importar qué tan buena sea su latencia.",
+   "settings.input.settings_window_key": "Tecla de ventana de configuración",
+diff --git a/GameHelper/Localization/fr-FR.json b/GameHelper/Localization/fr-FR.json
+index d4402ed70a62228c9287ad7e24cbfc1c749b813a..8b87f853ab129ed6d81abd3b4b8225b84050443c 100644
+--- a/GameHelper/Localization/fr-FR.json
++++ b/GameHelper/Localization/fr-FR.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "À propos",
+   "settings.about.scam": "C'est un logiciel gratuit, si vous en avez acheté une copie, vous avez été victime d'une arnaque",
+   "settings.about.version": "Pour PoE2 0.5.5g",
+-  "settings.about.zero_day": "Le développeur Zero Day est Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "Le programme de mise à jour Offset est Arsenic, Nabeora, Lafko",
+-  "settings.about.discord": "Le Discord officiel de GameHelper2 est https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "Développement de DevEd — MatveyTomilov",
+   "settings.about.disclaimer": "Le développeur de ce logiciel n'est pas responsable de toute perte pouvant survenir en raison de l'utilisation de ce logiciel. Utilisez ce logiciel à vos propres risques.",
+   "settings.nearby.title": "Configuration de monstre à proximité",
+   "settings.nearby.small_range": "Petite portée",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "Afin de déterminer le chemin, veuillez ouvrir DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Cliquez sur Path -> voir le chemin des objets dans le monde du jeu.",
+   "settings.object.path": "Chemin d'accès à l'objet",
+   "settings.input.title": "Configuration d'entrée",
++  "npc.enable": "Passer les dialogues des PNJ et accepter les quêtes (Échap)",
++  "npc.tooltip": "Choisissez vous-même les récompenses et les autres réponses.",
++  "npc.waiting_game": "En attente du jeu.",
++  "npc.checking": "Vérification de la version du jeu.",
++  "npc.mismatch": "Les dialogues doivent être vérifiés pour cette version du jeu.",
++  "npc.file_error": "Impossible de lire l’exécutable du jeu. Nouvelle tentative dans 10 secondes.",
++  "npc.busy": "En pause pendant qu’un autre module contrôle le jeu.",
++  "npc.confirming": "Échap envoyé. En attente du changement de réplique.",
++  "npc.advanced": "Le dialogue précédent a avancé ou s’est fermé.",
++  "npc.manual": "Le dialogue n’a pas avancé. Continuez manuellement.",
++  "npc.waiting": "En attente d’un dialogue avec un PNJ.",
+   "settings.input.key_timeout": "Délai d'expiration de la clé",
+   "settings.input.key_timeout.tooltip": "Lorsque GameOverlay appuie sur une touche dans le jeu, la clé doit aller sur le serveur GGG pour que cela fonctionne. Ce processus prend un temps égal à votre latence x 3. Pendant ce temps, GameOverlay peut appuyer à nouveau sur cette touche. Définissez la valeur du délai d'expiration de la clé sur latence x 3 pour que cela ne se produise pas. par ex. pour une latence de 30 ms, réglez-le sur 90 ms. De plus, ne descendez pas en dessous de 60 (en raison des ticks du serveur), quelle que soit la qualité de votre latence.",
+   "settings.input.settings_window_key": "Touche de la fenêtre Paramètres",
+diff --git a/GameHelper/Localization/ja-JP.json b/GameHelper/Localization/ja-JP.json
+index 9a62d51ff205fe6974110979cc5804f07a993ba2..04d5b8b0d2a871003f66581d96ad94927233460a 100644
+--- a/GameHelper/Localization/ja-JP.json
++++ b/GameHelper/Localization/ja-JP.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "について",
+   "settings.about.scam": "これは無料ソフトウェアです。コピーを購入した場合は詐欺に遭ったことになります。",
+   "settings.about.version": "PoE2 0.5.5gの場合",
+-  "settings.about.zero_day": "Zero Dayの開発者はKronosです",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "オフセットアップデータはArsenic、Nabeora、Lafkoです",
+-  "settings.about.discord": "GameHelper2公式Discordはhttps://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "DevEd 開発者 — MatveyTomilov",
+   "settings.about.disclaimer": "本ソフトウェアの使用により生じたいかなる損失についても、本ソフトウェアの開発者は一切の責任を負いません。このソフトウェアはご自身の責任で使用してください。",
+   "settings.nearby.title": "近くのモンスター構成",
+   "settings.nearby.small_range": "狭い範囲",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "パスを確認するには、DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Path をクリックして、ゲーム ワールド内のオブジェクト パスを確認してください。",
+   "settings.object.path": "オブジェクトパス",
+   "settings.input.title": "入力構成",
++  "npc.enable": "NPCの会話をスキップしてクエストを受注する（Esc）",
++  "npc.tooltip": "報酬やほかの会話の選択肢は手動で選んでください。",
++  "npc.waiting_game": "ゲームの起動を待っています。",
++  "npc.checking": "ゲームのバージョンを確認しています。",
++  "npc.mismatch": "このバージョンでは会話の動作確認が必要です。",
++  "npc.file_error": "ゲームの実行ファイルを読み込めません。10秒後に再試行します。",
++  "npc.busy": "ほかのプラグインがゲームを操作しているため一時停止中です。",
++  "npc.confirming": "Escを送りました。次の会話を待っています。",
++  "npc.advanced": "前の会話が進むか、ウィンドウが閉じました。",
++  "npc.manual": "会話が進みませんでした。手動で続けてください。",
++  "npc.waiting": "NPCとの会話を待っています。",
+   "settings.input.key_timeout": "キーのタイムアウト",
+   "settings.input.key_timeout.tooltip": "GameOverlay がゲーム内でキーを押すと、それが機能するためにはキーが GGG サーバーに送信される必要があります。このプロセスには、レイテンシ x 3 に等しい時間がかかります。この間に、GameOverlay がそのキーを再度押す可能性があります。これが起こらないように、キーのタイムアウト値をレイテンシ x 3 に設定します。例えばレイテンシーが 30 ミリ秒の場合は、90 ミリ秒に設定します。また、レイテンシーがどれほど優れていても、(サーバーティックのため) 60 を下回らないようにしてください。",
+   "settings.input.settings_window_key": "設定ウィンドウのキー",
+diff --git a/GameHelper/Localization/ko-KR.json b/GameHelper/Localization/ko-KR.json
+index 40ad604706a456d94e5a48a420eccd6b196a7290..492b20d9ce478d02501f67f6613e95c824ede062 100644
+--- a/GameHelper/Localization/ko-KR.json
++++ b/GameHelper/Localization/ko-KR.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "에 대한",
+   "settings.about.scam": "이것은 무료 소프트웨어입니다. 복사본을 구입했다면 사기를 당한 것입니다.",
+   "settings.about.version": "PoE2 0.5.5g의 경우",
+-  "settings.about.zero_day": "제로데이 개발자는 크로노스(Kronos)입니다.",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "오프셋 업데이터는 Arsenic, Nabeora, Lafko입니다.",
+-  "settings.about.discord": "공식 GameHelper2 디스코드는 https://discord.gg/864GyuM5S입니다.",
++  "settings.about.deved_author": "DevEd 개발자 — MatveyTomilov",
+   "settings.about.disclaimer": "이 소프트웨어의 개발자는 이 소프트웨어의 사용으로 인해 발생할 수 있는 모든 손실에 대해 책임을 지지 않습니다. 이 소프트웨어를 사용하는 데 따른 위험은 귀하의 책임입니다.",
+   "settings.nearby.title": "주변 몬스터 구성",
+   "settings.nearby.small_range": "작은 범위",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "경로를 확인하려면 DV -> 상태 -> InGameState -> CurrentAreaInstance -> Awake Entities -> 경로 클릭 -> 게임 세계의 개체 경로를 확인하세요.",
+   "settings.object.path": "개체 경로",
+   "settings.input.title": "입력 구성",
++  "npc.enable": "NPC 대화를 건너뛰고 퀘스트 수락 (Esc)",
++  "npc.tooltip": "보상과 다른 대화 선택지는 직접 선택하세요.",
++  "npc.waiting_game": "게임을 기다리는 중입니다.",
++  "npc.checking": "게임 버전을 확인하는 중입니다.",
++  "npc.mismatch": "이 게임 버전에서는 대화 기능을 다시 검증해야 합니다.",
++  "npc.file_error": "게임 실행 파일을 읽을 수 없습니다. 10초 후 다시 시도합니다.",
++  "npc.busy": "다른 플러그인이 게임을 조작하는 동안 일시 중지합니다.",
++  "npc.confirming": "Esc를 보냈습니다. 대화가 넘어가기를 기다리는 중입니다.",
++  "npc.advanced": "이전 대화가 넘어갔거나 창이 닫혔습니다.",
++  "npc.manual": "대화가 넘어가지 않았습니다. 직접 진행하세요.",
++  "npc.waiting": "NPC 대화를 기다리는 중입니다.",
+   "settings.input.key_timeout": "키 시간 초과",
+   "settings.input.key_timeout.tooltip": "GameOverlay가 게임에서 키를 누르면 키가 작동하려면 GGG 서버로 이동해야 합니다. 이 프로세스는 지연 시간 x 3에 해당하는 시간이 걸립니다. 이 시간 동안 GameOverlay는 해당 키를 다시 누를 수 있습니다. 이런 일이 발생하지 않도록 키 제한 시간 값을 대기 시간 x 3으로 설정하세요. 예를 들어 30ms 대기 시간의 경우 90ms로 설정하세요. 또한 대기 시간이 아무리 좋더라도 60(서버 틱으로 인해) 아래로 내려가지 마십시오.",
+   "settings.input.settings_window_key": "설정 창 키",
+diff --git a/GameHelper/Localization/pt-BR.json b/GameHelper/Localization/pt-BR.json
+index 3cc0c5b6bfdee5097cd57e05f8059701182b90be..6d67a2949388ead63c89e72a2fa7953b812bde70 100644
+--- a/GameHelper/Localization/pt-BR.json
++++ b/GameHelper/Localization/pt-BR.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "Sobre",
+   "settings.about.scam": "Este é um software gratuito, se você comprou uma cópia, você foi enganado",
+   "settings.about.version": "Para PoE2 0.5.5g",
+-  "settings.about.zero_day": "O desenvolvedor do Zero Day é Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "O atualizador de deslocamento é Arsenic, Nabeora, Lafko",
+-  "settings.about.discord": "A discórdia oficial do GameHelper2 é https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "Desenvolvimento da DevEd — MatveyTomilov",
+   "settings.about.disclaimer": "O desenvolvedor deste software não é responsável por qualquer perda que possa ocorrer devido ao uso deste software. Use este software por sua conta e risco.",
+   "settings.nearby.title": "Configuração de monstro próximo",
+   "settings.nearby.small_range": "Pequeno alcance",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "Para descobrir o caminho, abra DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Click Path -> veja o caminho dos objetos no mundo do jogo",
+   "settings.object.path": "Caminho do objeto",
+   "settings.input.title": "Configuração de entrada",
++  "npc.enable": "Pular diálogos de NPCs e aceitar missões (Esc)",
++  "npc.tooltip": "Escolha as recompensas e as outras opções de diálogo manualmente.",
++  "npc.waiting_game": "Aguardando o jogo.",
++  "npc.checking": "Verificando a versão do jogo.",
++  "npc.mismatch": "Os diálogos precisam ser verificados nesta versão do jogo.",
++  "npc.file_error": "Não foi possível ler o executável do jogo. Nova tentativa em 10 segundos.",
++  "npc.busy": "Em pausa enquanto outro plugin controla o jogo.",
++  "npc.confirming": "Esc enviado. Aguardando a próxima fala.",
++  "npc.advanced": "O diálogo anterior avançou ou foi fechado.",
++  "npc.manual": "O diálogo não avançou. Continue manualmente.",
++  "npc.waiting": "Aguardando um diálogo com NPC.",
+   "settings.input.key_timeout": "Tempo limite da chave",
+   "settings.input.key_timeout.tooltip": "Quando GameOverlay pressiona uma tecla no jogo, a chave deve ir para o servidor GGG para funcionar. Este processo leva um tempo igual à sua latência x 3. Durante esse tempo, o GameOverlay pode pressionar essa tecla novamente. Defina o valor do tempo limite da chave para latência x 3 para que isso não aconteça. por exemplo para latência de 30 ms, defina-a para 90 ms. Além disso, não vá abaixo de 60 (devido aos tiques do servidor), não importa quão boa seja sua latência.",
+   "settings.input.settings_window_key": "Chave da janela de configurações",
+diff --git a/GameHelper/Localization/ru-RU.json b/GameHelper/Localization/ru-RU.json
+index 0f8b976409dcd86b8d6747109d20baa1226569c2..96b588365180db3737e2af16dd942ff6ea6c8453 100644
+--- a/GameHelper/Localization/ru-RU.json
++++ b/GameHelper/Localization/ru-RU.json
+@@ -15,6 +15,13 @@
+   "settings.menu.hide_show": "Скрыть/показать меню: {0}",
+   "settings.debug.imgui_demo": "Демо-версия ImGui",
+   "settings.tabs.general": "Общий",
++  "settings.update.button": "Обновить с GitHub и перезапустить",
++  "settings.update.checking": "Проверяем обновления на GitHub…",
++  "settings.update.downloading": "Скачиваем и проверяем версию {0}…",
++  "settings.update.restarting": "Сохраняем настройки и перезапускаем GH2…",
++  "settings.update.current": "Установлена актуальная сборка.",
++  "settings.update.updated": "Обновлено до {0}. Настройки сохранены.",
++  "settings.update.error": "Не удалось обновить GH2. {0}",
+   "settings.tabs.plugins": "Плагины",
+   "settings.navigation.core": "Основные настройки",
+   "settings.navigation.plugin_settings": "Настройки плагинов",
+@@ -44,12 +51,12 @@
+   "settings.filters.title": "Фильтры и отслеживание",
+   "settings.filters.subtitle": "Расширенные фильтры сущностей. Сменить зону или перезагрузить после редактирования.",
+   "settings.advanced.title": "Передовой",
+-  "settings.about.title": "О",
+-  "settings.about.scam": "Это бесплатное программное обеспечение, если вы купили копию, вас обманули.",
++  "settings.about.title": "О программе",
++  "settings.about.scam": "GameHelper2 DevEd распространяется бесплатно.",
+   "settings.about.version": "Для PoE2 0.5.5g",
+-  "settings.about.zero_day": "Разработчик Zero Day — Kronos",
+-  "settings.about.offset": "Офсетный апдейтер — Arsenic, Nabeora, Lafko.",
+-  "settings.about.discord": "Официальный Discord GameHelper2 — https://discord.gg/864GyuM5S.",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
++  "settings.about.offset": "Обновление смещений — Arsenic, Nabeora, Lafko",
++  "settings.about.deved_author": "Автор версии DevEd — MatveyTomilov",
+   "settings.about.disclaimer": "Разработчик этого программного обеспечения не несет ответственности за любые убытки, которые могут возникнуть в результате использования этого программного обеспечения. Используйте это программное обеспечение на свой страх и риск.",
+   "settings.nearby.title": "Конфигурация ближайшего монстра",
+   "settings.nearby.small_range": "Малый диапазон",
+@@ -90,6 +97,17 @@
+   "settings.object.tooltip": "Чтобы определить путь, откройте DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> Click Path -> посмотрите путь к объектам в игровом мире.",
+   "settings.object.path": "Путь к объекту",
+   "settings.input.title": "Входная конфигурация",
++  "npc.enable": "Пропускать диалоги с NPC и принимать задания (Esc)",
++  "npc.tooltip": "Выбирайте награды и другие варианты ответа вручную.",
++  "npc.waiting_game": "Ожидание запуска игры.",
++  "npc.checking": "Проверяется версия игры.",
++  "npc.mismatch": "Для этой версии игры требуется проверка диалогов.",
++  "npc.file_error": "Не удалось прочитать файл игры. Следующая попытка через 10 секунд.",
++  "npc.busy": "Пауза, пока другой плагин управляет игрой.",
++  "npc.confirming": "Esc отправлен. Ожидание смены реплики.",
++  "npc.advanced": "Предыдущая реплика сменилась или окно закрылось.",
++  "npc.manual": "Реплика не сменилась. Продолжите диалог вручную.",
++  "npc.waiting": "Ожидание диалога с NPC.",
+   "settings.input.key_timeout": "Тайм-аут ключа",
+   "settings.input.key_timeout.tooltip": "Когда GameOverlay нажимает клавишу в игре, ключ должен попасть на сервер GGG, чтобы он работал. Этот процесс занимает время, равное вашей задержке x 3. В течение этого времени GameOverlay может снова нажать эту клавишу. Установите значение тайм-аута ключа равным задержке x 3, чтобы этого не произошло. например для задержки 30 мс установите значение 90 мс. Кроме того, не опускайтесь ниже 60 (из-за тиков сервера), независимо от того, насколько хороша ваша задержка.",
+   "settings.input.settings_window_key": "Клавиша окна настроек",
+diff --git a/GameHelper/Localization/th-TH.json b/GameHelper/Localization/th-TH.json
+index 64907b2ac40a6067ea1d0c8eb6ac7e3ac8801fc5..9c0199a1dfe4163ec1f3f71de9156a8afc27f5ca 100644
+--- a/GameHelper/Localization/th-TH.json
++++ b/GameHelper/Localization/th-TH.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "เกี่ยวกับ",
+   "settings.about.scam": "นี่เป็นซอฟต์แวร์ฟรี หากคุณซื้อสำเนา แสดงว่าคุณถูกหลอกลวง",
+   "settings.about.version": "สำหรับ PoE2 0.5.5g",
+-  "settings.about.zero_day": "ผู้พัฒนา Zero Day คือ Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "ตัวอัพเดตชดเชยคือสารหนู, Nabeora, Lafko",
+-  "settings.about.discord": "GameHelper2 Discord อย่างเป็นทางการคือ https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "ผู้พัฒนา DevEd — MatveyTomilov",
+   "settings.about.disclaimer": "ผู้พัฒนาซอฟต์แวร์นี้ไม่รับผิดชอบต่อความสูญเสียใด ๆ ที่อาจเกิดขึ้นเนื่องจากการใช้ซอฟต์แวร์นี้ ใช้ซอฟต์แวร์นี้ด้วยความเสี่ยงของคุณเอง",
+   "settings.nearby.title": "การกำหนดค่าสัตว์ประหลาดใกล้เคียง",
+   "settings.nearby.small_range": "ช่วงขนาดเล็ก",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "เพื่อที่จะทราบเส้นทาง โปรดเปิด DV -> สถานะ -> InGameState -> CurrentAreaInstance -> Awake Entities -> คลิกเส้นทาง -> ดูเส้นทางของวัตถุในโลกของเกม",
+   "settings.object.path": "เส้นทางวัตถุ",
+   "settings.input.title": "การกำหนดค่าอินพุต",
++  "npc.enable": "ข้ามบทสนทนากับ NPC และรับภารกิจ (Esc)",
++  "npc.tooltip": "เลือกรางวัลและตัวเลือกบทสนทนาอื่น ๆ ด้วยตนเอง",
++  "npc.waiting_game": "กำลังรอเกม",
++  "npc.checking": "กำลังตรวจสอบเวอร์ชันเกม",
++  "npc.mismatch": "ต้องตรวจสอบบทสนทนาสำหรับเกมเวอร์ชันนี้อีกครั้ง",
++  "npc.file_error": "อ่านไฟล์โปรแกรมเกมไม่ได้ จะลองอีกครั้งใน 10 วินาที",
++  "npc.busy": "หยุดชั่วคราวระหว่างที่ปลั๊กอินอื่นควบคุมเกม",
++  "npc.confirming": "ส่ง Esc แล้ว กำลังรอให้บทสนทนาเปลี่ยน",
++  "npc.advanced": "บทสนทนาก่อนหน้าเปลี่ยนหรือปิดแล้ว",
++  "npc.manual": "บทสนทนายังไม่เปลี่ยน โปรดดำเนินการต่อด้วยตนเอง",
++  "npc.waiting": "กำลังรอบทสนทนากับ NPC",
+   "settings.input.key_timeout": "หมดเวลาที่สำคัญ",
+   "settings.input.key_timeout.tooltip": "เมื่อ GameOverlay กดปุ่มในเกม คีย์จะต้องไปที่เซิร์ฟเวอร์ GGG เพื่อให้ทำงานได้ กระบวนการนี้ใช้เวลาเท่ากับเวลาแฝงของคุณ x 3 ในระหว่างนี้ GameOverlay อาจกดปุ่มนั้นอีกครั้ง ตั้งค่าการหมดเวลาของคีย์เป็นเวลาแฝง x 3 เพื่อไม่ให้สิ่งนี้เกิดขึ้น เช่น สำหรับเวลาแฝง 30ms ให้ตั้งค่าเป็น 90ms นอกจากนี้ อย่าไปต่ำกว่า 60 (เนื่องจากการทำเครื่องหมายของเซิร์ฟเวอร์) ไม่ว่าเวลาแฝงของคุณจะดีแค่ไหนก็ตาม",
+   "settings.input.settings_window_key": "ปุ่มหน้าต่างการตั้งค่า",
+diff --git a/GameHelper/Localization/zh-CN.json b/GameHelper/Localization/zh-CN.json
+index 1374e4262f64ebdf997e352e7a03b933b70a50ae..d5c16531c64ed327d61de78fba30b6f1dff3f1f6 100644
+--- a/GameHelper/Localization/zh-CN.json
++++ b/GameHelper/Localization/zh-CN.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "关于",
+   "settings.about.scam": "本软件是免费软件，如果你付费购买了副本，说明你被骗了",
+   "settings.about.version": "适用于 PoE2 0.5.5g",
+-  "settings.about.zero_day": "Zero Day 开发者：Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "Offset 更新者：Arsenic、Nabeora、Lafko",
+-  "settings.about.discord": "GameHelper2 官方 Discord：https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "DevEd 开发者 — MatveyTomilov",
+   "settings.about.disclaimer": "本软件开发者不对使用本软件可能造成的任何损失负责。请自行承担使用风险。",
+   "settings.nearby.title": "附近怪物配置",
+   "settings.nearby.small_range": "小范围",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "要确定 path，请打开 DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> 点击 Path -> 查看游戏世界中的物体 path",
+   "settings.object.path": "物体 Path",
+   "settings.input.title": "输入配置",
++  "npc.enable": "跳过 NPC 对话并接受任务（Esc）",
++  "npc.tooltip": "请手动选择奖励和其他对话选项。",
++  "npc.waiting_game": "正在等待游戏。",
++  "npc.checking": "正在检查游戏版本。",
++  "npc.mismatch": "需要为此游戏版本重新验证对话。",
++  "npc.file_error": "无法读取游戏可执行文件，将在 10 秒后重试。",
++  "npc.busy": "其他插件正在操作游戏，已暂停。",
++  "npc.confirming": "已发送 Esc，正在等待对话变化。",
++  "npc.advanced": "上一段对话已推进或关闭。",
++  "npc.manual": "对话未推进，请手动继续。",
++  "npc.waiting": "正在等待 NPC 对话。",
+   "settings.input.key_timeout": "按键超时",
+   "settings.input.key_timeout.tooltip": "当 GameOverlay 在游戏中按键时，该按键需要发送到 GGG 服务器才会生效。这个过程大约需要你的延迟 x 3。在此期间 GameOverlay 可能会再次按下该键。请将按键超时设置为延迟 x 3，例如 30ms 延迟设置为 90ms。无论延迟多低，都不要低于 60ms（受服务器 tick 限制）。",
+   "settings.input.settings_window_key": "设置窗口快捷键",
+diff --git a/GameHelper/Localization/zh-Hant.json b/GameHelper/Localization/zh-Hant.json
+index 819c047fe5b7ba022c26fda53afe988a4d6daf6a..71bbadf8a9c3dfc422e777e88286de5c535b4e6d 100644
+--- a/GameHelper/Localization/zh-Hant.json
++++ b/GameHelper/Localization/zh-Hant.json
+@@ -47,9 +47,9 @@
+   "settings.about.title": "關於",
+   "settings.about.scam": "本軟件是免費軟件，如果你付費購買了副本，說明你被騙了",
+   "settings.about.version": "適用於 PoE2 0.5.5g",
+-  "settings.about.zero_day": "Zero Day 開發者：Kronos",
++  "settings.about.zero_day": "GameHelper2 — Gordin · Zero Day — Kronos",
+   "settings.about.offset": "Offset 更新者：Arsenic、Nabeora、Lafko",
+-  "settings.about.discord": "GameHelper2 官方 Discord：https://discord.gg/864GyuM5S",
++  "settings.about.deved_author": "DevEd 開發者 — MatveyTomilov",
+   "settings.about.disclaimer": "本軟件開發者不對使用本軟件可能造成的任何損失負責。請自行承擔使用風險。",
+   "settings.nearby.title": "附近怪物配置",
+   "settings.nearby.small_range": "小範圍",
+@@ -90,6 +90,17 @@
+   "settings.object.tooltip": "要確定 path，請打開 DV -> States -> InGameState -> CurrentAreaInstance -> Awake Entities -> 點擊 Path -> 查看遊戲世界中的物體 path",
+   "settings.object.path": "物體 Path",
+   "settings.input.title": "輸入配置",
++  "npc.enable": "跳過 NPC 對話並接受任務（Esc）",
++  "npc.tooltip": "請手動選取獎勵及其他對話選項。",
++  "npc.waiting_game": "正在等待遊戲。",
++  "npc.checking": "正在檢查遊戲版本。",
++  "npc.mismatch": "需要為此遊戲版本重新驗證對話。",
++  "npc.file_error": "無法讀取遊戲執行檔，將於 10 秒後重試。",
++  "npc.busy": "其他外掛正在操作遊戲，已暫停。",
++  "npc.confirming": "已送出 Esc，正在等待對話變更。",
++  "npc.advanced": "上一段對話已推進或關閉。",
++  "npc.manual": "對話未推進，請手動繼續。",
++  "npc.waiting": "正在等待 NPC 對話。",
+   "settings.input.key_timeout": "按鍵超時",
+   "settings.input.key_timeout.tooltip": "當 GameOverlay 在遊戲中按鍵時，該按鍵需要發送到 GGG 服務器才會生效。這個過程大約需要你的延遲 x 3。在此期間 GameOverlay 可能會再次按下該鍵。請將按鍵超時設置為延遲 x 3，例如 30ms 延遲設置為 90ms。無論延遲多低，都不要低於 60ms（受服務器 tick 限制）。",
+   "settings.input.settings_window_key": "設置窗口快捷鍵",
+diff --git a/GameHelper/Plugin/IPCore.cs b/GameHelper/Plugin/IPCore.cs
+index fd1b3845432db5205ed1305d7a5f01478e05addb..ad9a0039ab217120bfc69a0d1a2947cc6bbd3a6e 100644
+--- a/GameHelper/Plugin/IPCore.cs
++++ b/GameHelper/Plugin/IPCore.cs
+@@ -68,4 +68,9 @@ namespace GameHelper.Plugin
+         /// </summary>
+         public void SaveSettings();
+     }
++
++    internal interface IGameInputActivity
++    {
++        bool IsGameInputActive { get; }
++    }
+ }
+diff --git a/GameHelper/Plugin/PManager.cs b/GameHelper/Plugin/PManager.cs
+index 2e886abcc235bab3a140d3ecba1fe54259bc9eeb..809ab19bb073356219378ddb3d52ef880dc73029 100644
+--- a/GameHelper/Plugin/PManager.cs
++++ b/GameHelper/Plugin/PManager.cs
+@@ -36,6 +36,15 @@ namespace GameHelper.Plugin
+ #endif
+         internal static readonly List<PluginContainer> Plugins = new();
+ 
++        internal static bool IsGameInputBusy()
++        {
++            lock (Plugins)
++            {
++                return Plugins.Any(container => container.Metadata.Enable &&
++                    container.Plugin is IGameInputActivity { IsGameInputActive: true });
++            }
++        }
++
+         /// <summary>
+         ///     Initlizes the plugin manager by loading all the plugins and their Metadata.
+         /// </summary>
+@@ -275,7 +284,8 @@ namespace GameHelper.Plugin
+                     {
+                         metadata = new PluginMetadata
+                         {
+-                            Enable = !string.Equals(x.Name, "AutoHotKeyTrigger", StringComparison.OrdinalIgnoreCase) &&
++                            Enable = !string.Equals(x.Name, "AutoBuild", StringComparison.OrdinalIgnoreCase) &&
++                                !string.Equals(x.Name, "AutoHotKeyTrigger", StringComparison.OrdinalIgnoreCase) &&
+                                      !string.Equals(x.Name, "PickupHelper", StringComparison.OrdinalIgnoreCase) &&
+                                      !string.Equals(x.Name, "ExchangeTrader", StringComparison.OrdinalIgnoreCase),
+                         };
+@@ -511,7 +521,7 @@ namespace GameHelper.Plugin
+             plugin.ConflictsWith.Any(name =>
+                 string.Equals(name, otherName, StringComparison.OrdinalIgnoreCase));
+ 
+-        private static void SavePluginMetadata()
++        internal static void SavePluginMetadata()
+         {
+             Dictionary<string, PluginMetadata> snapshot;
+             lock (Plugins)
+@@ -544,33 +554,39 @@ namespace GameHelper.Plugin
+             while (true)
+             {
+                 yield return new Wait(GameHelperEvents.TimeToSaveAllSettings);
+-                PluginContainer[] snapshot;
+-                lock (Plugins)
++                SavePluginSettings();
++            }
++        }
++
++        internal static bool SavePluginSettings()
++        {
++            PluginContainer[] snapshot;
++            lock (Plugins)
++            {
++                snapshot = Plugins.ToArray();
++            }
++
++            bool saved = true;
++            foreach (var container in snapshot)
++            {
++                // Disabled plugins may not have loaded their settings from disk.
++                if (!container.Metadata.Enable)
+                 {
+-                    snapshot = Plugins.ToArray();
++                    continue;
+                 }
+ 
+-                foreach (var container in snapshot)
++                try
+                 {
+-                    // Only save enabled plugins. Disabled plugins never had OnEnable
+-                    // called, so they never loaded their settings file from disk - their
+-                    // in-memory Settings is still the empty `new TSettings()` default.
+-                    // Saving that would overwrite (wipe) the user's saved config on disk.
+-                    if (!container.Metadata.Enable)
+-                    {
+-                        continue;
+-                    }
+-
+-                    try
+-                    {
+-                        container.Plugin.SaveSettings();
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        Console.WriteLine($"[PManager.SavePluginSettingsCoroutine] {container.Name} threw on save: {ex}");
+-                    }
++                    container.Plugin.SaveSettings();
++                }
++                catch (Exception ex)
++                {
++                    saved = false;
++                    Console.Error.WriteLine($"[PManager.SavePluginSettings] {container.Name} threw on save: {ex}");
+                 }
+             }
++
++            return saved;
+         }
+ 
+         private static IEnumerator<Wait> CollectUnloadedPluginAssembliesCoroutine()
+diff --git a/GameHelper/RemoteObjects/States/InGameStateObjects/ImportantUiElements.cs b/GameHelper/RemoteObjects/States/InGameStateObjects/ImportantUiElements.cs
+index 5cfa6e4956e82c62048da29445ac88f129b37ad9..10752d37fdea6d4db9962d2afa58e0c3314163c8 100644
+--- a/GameHelper/RemoteObjects/States/InGameStateObjects/ImportantUiElements.cs
++++ b/GameHelper/RemoteObjects/States/InGameStateObjects/ImportantUiElements.cs
+@@ -39,6 +39,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+         private static readonly int[] LargeMapViewportChildPath = { 6, 0 };
+         private static readonly int[] MiniMapViewportChildPath = { 6, 1 };
+         private static readonly int[] PassiveSkillTreeNodesChildPath = { 24, 2 };
++        private static readonly int[] CharacterPassiveTreeChildPath = { 23, 2 };
+         private static readonly int[] Act1PanelChildPath = { 21, 0, 0 };
+         private static readonly int[] Act2PanelChildPath = { 21, 0, 1 };
+         private static readonly int[] Act3PanelChildPath = { 21, 0, 2 };
+@@ -47,8 +48,9 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+         private static readonly int[] AtlasPanelChildPath = { 21, 0, 6 };
+         private static readonly int[] AtlasSkillsPanelChildPath = { 25, 0 };
+         private static readonly int[] CurrencyExchangePanelChildPath = { 114, 20, 6, 1 };
+-        private static readonly int[] GemcuttingPanelChildPath = { 53, 3 };
+-        private static readonly int[] SupportGemcuttingPanelChildPath = { 54, 3 };
++        private static readonly int[] SkillGemcuttingPanelChildPath = { 52, 3 };
++        private static readonly int[] OtherGemcuttingPanelChildPath = { 54, 3 };
++        private static readonly int[] SupportGemcuttingPanelChildPath = { 53, 3 };
+         private static readonly int[] LeftPanelCoopPath = { 22 };
+         private static readonly int[] RightPanelCoopPath = { 23 };
+         private static readonly int[] TempleConsoleChildPath = { 64, 0 };
+@@ -123,6 +125,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+         ///     GameUi -> child 24 -> child 2.
+         /// </summary>
+         private UiElementBase passiveskilltreenodes;
++        private readonly UiElementBase characterPassiveTree;
+ 
+         /// <summary>
+         ///     Sekhemas Trial Map panel.
+@@ -144,6 +147,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+             this.passiveSkillTreeCache = new(this.rootCache, GameStateTypes.InGameState, GameStateTypes.EscapeState, "PassiveSkillTree");
+ 
+             this.passiveskilltreenodes = new(IntPtr.Zero, this.rootCache);
++            this.characterPassiveTree = new(IntPtr.Zero, this.rootCache);
+             this.sekhemasTrialMapPanel = new(IntPtr.Zero, this.rootCache);
+             this.LargeMap = new(IntPtr.Zero, this.rootCache);
+             this.MiniMap = new(IntPtr.Zero, this.rootCache);
+@@ -279,13 +283,13 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+ 
+         /// <summary>
+         ///     Gets the Gemcutting panel visibility gate.
+-        ///     GameUi -> child 53 -> child 3. Child 53 itself remains visible while the panel is closed.
++        ///     Steam 0.5.5h skill window at 52/3. Also covers the alternate cutting window.
+         /// </summary>
+         public UiElementBase GemcuttingPanel { get; }
+ 
+         /// <summary>
+         ///     Gets the Support Gemcutting panel visibility gate.
+-        ///     GameUi -> child 54 -> child 3. Child 54 itself remains visible while the panel is closed.
++        ///     Steam 0.5.5h support window at 53/3. The panel root persists while closed.
+         /// </summary>
+         public UiElementBase SupportGemcuttingPanel { get; }
+ 
+@@ -310,11 +314,9 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+ 
+         /// <summary>
+         ///     Gets a value indicating whether the passive skill tree is currently open.
+-        ///     Gated on the effective visibility of the tree's node container (GameUi -> child 24 -> child 2),
+-        ///     not on <see cref="SkillTreeNodesUiElements" />: in v0.5.x the per-node SkillInfo pointer
+-        ///     reads null so that list never populates, but the container's visibility bit is reliable.
++        ///     Reads effective visibility of the character and secondary passive tree containers.
+         /// </summary>
+-        public bool IsPassiveSkillTreeOpen => this.passiveskilltreenodes.IsVisible;
++        public bool IsPassiveSkillTreeOpen => this.characterPassiveTree.IsVisible || this.passiveskilltreenodes.IsVisible;
+ 
+         /// <summary>
+         ///     Gets the Sekhemas Trial Map panel UiElement.
+@@ -464,6 +466,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+         protected override void CleanUpData()
+         {
+             this.passiveskilltreenodes.Address = IntPtr.Zero;
++            this.characterPassiveTree.Address = IntPtr.Zero;
+             this.sekhemasTrialMapPanel.Address = IntPtr.Zero;
+             this.MiniMap.Address = IntPtr.Zero;
+             this.LargeMap.Address = IntPtr.Zero;
+@@ -510,6 +513,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+                 }
+                 this.ChatParent.Address = IntPtr.Zero;
+                 this.passiveskilltreenodes.Address = IntPtr.Zero;
++                this.characterPassiveTree.Address = IntPtr.Zero;
+                 this.sekhemasTrialMapPanel.Address = IntPtr.Zero;
+             }
+             else
+@@ -520,6 +524,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+                 this.RightPanel.Address = ValidUiElementOrZero(data1.RightPanelPtr);
+                 this.ChatParent.Address = data1.ChatParentPtr;
+                 this.passiveskilltreenodes.Address = ResolveChildAddress(this.Address, PassiveSkillTreeNodesChildPath);
++                this.characterPassiveTree.Address = ResolveChildAddress(this.Address, CharacterPassiveTreeChildPath);
+                 this.updatePassiveSkillTreeData();
+                 {
+                     var mgrOff = reader.ReadMemory<UiElementBaseOffset>(this.Address);
+@@ -531,7 +536,9 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
+             }
+ 
+             this.CurrencyExchangePanel.Address = ResolveChildAddress(this.Address, CurrencyExchangePanelChildPath);
+-            this.GemcuttingPanel.Address = ResolveChildAddress(this.Address, GemcuttingPanelChildPath);
++            var skillGemcutting = ResolveChildAddress(this.Address, SkillGemcuttingPanelChildPath);
++            this.GemcuttingPanel.Address = Plugin.StashInventoryReader.Visible(skillGemcutting)
++                ? skillGemcutting : ResolveChildAddress(this.Address, OtherGemcuttingPanelChildPath);
+             this.SupportGemcuttingPanel.Address = ResolveChildAddress(this.Address, SupportGemcuttingPanelChildPath);
+             this.UpdateAtlasMapData();
+         }
+diff --git a/GameHelper/Settings/SettingsWindow.cs b/GameHelper/Settings/SettingsWindow.cs
+index 1b2551dd5c77050479d4427c48a77ad5af9f2e4b..300c08a74b0171935a8b2f6d802a06e091f36ee6 100644
+--- a/GameHelper/Settings/SettingsWindow.cs
++++ b/GameHelper/Settings/SettingsWindow.cs
+@@ -420,6 +420,7 @@ namespace GameHelper.Settings
+             ImGui.Text($"{Core.States.GameCurrentState}");
+             ImGui.PopStyleColor();
+             ImGui.InputText(L.Label("settings.status.party_leader_name", "Party Leader Name", "PartyLeaderName"), ref Core.GHSettings.LeaderName, 200);
++            GitHubUpdatePanel.Draw();
+ 
+             ImGuiTheme.SectionHeader(L.T("settings.language.title", "Language"));
+             DrawUiLanguageWidget();
+@@ -444,11 +445,11 @@ namespace GameHelper.Settings
+ 
+             ImGuiTheme.SectionHeader(L.T("settings.about.title", "About"));
+             ImGui.PushTextWrapPos(ImGui.GetContentRegionAvail().X);
+-            ImGui.TextColored(color, L.T("settings.about.scam", "This is free software, if you purchased a copy you have been scammed"));
++            ImGui.TextColored(color, L.T("settings.about.scam", "GameHelper2 DevEd is free software."));
+             ImGui.TextColored(color, L.T("settings.about.version", "For PoE2 0.5.5g"));
+-            ImGui.TextColored(color, L.T("settings.about.zero_day", "Zero Day developer is Kronos"));
+-            ImGui.TextColored(color, L.T("settings.about.offset", "Offset updater is Arsenic, Nabeora, Lafko"));
+-            ImGui.TextColored(color, L.T("settings.about.discord", "Official GameHelper2 Discord is https://discord.gg/864GyuM5S"));
++            ImGui.TextColored(color, L.T("settings.about.zero_day", "GameHelper2 — Gordin · Zero Day — Kronos"));
++            ImGui.TextColored(color, L.T("settings.about.offset", "Game offsets — Arsenic, Nabeora, Lafko"));
++            ImGui.TextColored(color, L.T("settings.about.deved_author", "DevEd developer — MatveyTomilov"));
+             ImGui.NewLine();
+             ImGui.TextColored(
+                 Vector4.One,
+@@ -820,8 +821,9 @@ namespace GameHelper.Settings
+                 ImGuiHelper.NonContinuousEnumComboBox(L.Label("settings.input.settings_window_key", "Settings Window Key", "SettingsWindowKey"), ref Core.GHSettings.MainMenuHotKey);
+                 ImGuiHelper.NonContinuousEnumComboBox(L.Label("settings.input.disable_rendering_key", "Disable Rendering Key", "DisableRenderingKey"), ref Core.GHSettings.DisableAllRenderingKey);
+                 ImGuiHelper.NonContinuousEnumComboBox(L.Label("settings.input.element_finder_key", "Element Finder Key", "ElementFinderKey"), ref Core.GHSettings.ElementFinderHotKey);
+-                ImGui.Checkbox("Auto-skip NPC dialogue and accept quests (Esc)", ref Core.GHSettings.AutomateNpcQuests);
+-                ImGuiHelper.ToolTip("Uses Escape on a verified English client. Choose rewards and other dialogue options manually.");
++                ImGui.Checkbox(L.Title("npc.enable", "Skip NPC dialogue and accept quests (Esc)", "NpcQuestAutomation"), ref Core.GHSettings.AutomateNpcQuests);
++                ImGuiHelper.ToolTip(L.T("npc.tooltip", "Choose rewards and other dialogue options manually."));
++                if (Core.GHSettings.AutomateNpcQuests) ImGui.TextWrapped(NpcQuestAutomation.StatusText());
+             }
+         }
+ 
+@@ -1080,10 +1082,6 @@ namespace GameHelper.Settings
+                 }
+ 
+                 DrawConfirmationPopup();
+-                if (!Core.GHSettings.IsOverlayRunning)
+-                {
+-                    CoroutineHandler.RaiseEvent(GameHelperEvents.TimeToSaveAllSettings);
+-                }
+ 
+                 if (!isMainMenuExpanded)
+                 {
+diff --git a/GameHelper/Utils/UniversalFont.cs b/GameHelper/Utils/UniversalFont.cs
+index b5f88384685b5626e8c6aeeb5305f974eacfc1fb..2702b0b4799cc95fbbcb5862cb2210d7fc36f307 100644
+--- a/GameHelper/Utils/UniversalFont.cs
++++ b/GameHelper/Utils/UniversalFont.cs
+@@ -26,6 +26,8 @@ namespace GameHelper.Utils
+     /// </summary>
+     internal static class UniversalFont
+     {
++        private const string CyrillicFallbackFile = "DejaVuSans.ttf";
++
+         // Whole Basic Multilingual Plane for the Unifont fallback. ImGui keeps this pointer until the
+         // atlas is built (on the render thread), so the array must stay pinned for the app lifetime.
+         private static readonly ushort[] FullBmpRange = { 0x0020, 0xFFFF, 0x0000 };
+@@ -55,27 +57,55 @@ namespace GameHelper.Utils
+         /// <summary>
+         ///     Loads the normally-configured GH font (honouring the custom glyph range when set).
+         /// </summary>
+-        public static void ApplyConfigured()
++        public static unsafe void ApplyConfigured()
+         {
+             if (Core.Overlay == null)
+             {
+                 return;
+             }
+ 
++            var path = Core.GHSettings.FontPathName;
++            var size = Core.GHSettings.FontSize;
++            var language = Core.GHSettings.FontLanguage;
+             if (MiscHelper.TryConvertStringToImGuiGlyphRanges(Core.GHSettings.FontCustomGlyphRange, out var glyphRanges))
+             {
+-                Core.Overlay.ReplaceFont(Core.GHSettings.FontPathName, Core.GHSettings.FontSize, glyphRanges);
++                Core.Overlay.ReplaceFont(path, size, glyphRanges);
++                return;
+             }
+-            else
++
++            var fallback = Path.Combine(AppContext.BaseDirectory, "fonts", CyrillicFallbackFile);
++            Core.Overlay.ReplaceFont(cfg => LoadConfiguredFonts(ImGui.GetIO().Fonts, new ImFontConfigPtr(cfg),
++                path, size, language, fallback));
++        }
++
++        internal static void LoadConfiguredFonts(ImFontAtlasPtr fonts, ImFontConfigPtr cfg, string path,
++            int size, FontGlyphRangeType language, string cyrillicFallback)
++        {
++            fonts.TexDesiredWidth = 0;
++            cfg.SizePixels = size;
++            if (File.Exists(path))
++            {
++                fonts.AddFontFromFileTTF(path, size, cfg, RangeFor(fonts, language));
++            }
++
++            // Plugins can supply Cyrillic labels even when the interface or the selected font uses another language.
++            if (File.Exists(cyrillicFallback))
++            {
++                cfg.MergeMode = fonts.Fonts.Size > 0;
++                fonts.AddFontFromFileTTF(cyrillicFallback, size, cfg, fonts.GetGlyphRangesCyrillic());
++                cfg.MergeMode = false;
++            }
++
++            if (fonts.Fonts.Size == 0)
+             {
+-                Core.Overlay.ReplaceFont(Core.GHSettings.FontPathName, Core.GHSettings.FontSize, Core.GHSettings.FontLanguage);
++                fonts.AddFontDefault(cfg);
+             }
+         }
+ 
+         private static unsafe void Apply()
+         {
+             var fontsDir = Path.Combine(AppContext.BaseDirectory, "fonts");
+-            var dejaVu = Path.Combine(fontsDir, "DejaVuSans.ttf");
++            var dejaVu = Path.Combine(fontsDir, CyrillicFallbackFile);
+             var unifont = Path.Combine(fontsDir, "unifont.ttf");
+             if (!File.Exists(unifont) && !File.Exists(dejaVu))
+             {
+diff --git a/GameOverlay.sln b/GameOverlay.sln
+index 5f522c6c3fafaccde8eb904d4a8025afe0e6255d..ab2d4931c7602f9034ddf782920b468b425176e0 100644
+--- a/GameOverlay.sln
++++ b/GameOverlay.sln
+@@ -45,6 +45,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PickupHelper", "Plugins\Pic
+ EndProject
+ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ExchangeTrader", "Plugins\ExchangeTrader\ExchangeTrader.csproj", "{1A34617A-A97A-4C63-A29F-0D5FC600C3F3}"
+ EndProject
++Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AutoBuild", "Plugins\AutoBuild\AutoBuild.csproj", "{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}"
++EndProject
++Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ExperienceTracker", "Plugins\ExperienceTracker\ExperienceTracker.csproj", "{9182CAE6-0B7B-441C-B384-46CC2006A5F4}"
++EndProject
+ Global
+ 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+ 		Debug|Any CPU = Debug|Any CPU
+@@ -211,6 +215,30 @@ Global
+ 		{1A34617A-A97A-4C63-A29F-0D5FC600C3F3}.Release|x64.Build.0 = Release|Any CPU
+ 		{1A34617A-A97A-4C63-A29F-0D5FC600C3F3}.Release|x86.ActiveCfg = Release|Any CPU
+ 		{1A34617A-A97A-4C63-A29F-0D5FC600C3F3}.Release|x86.Build.0 = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|Any CPU.Build.0 = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|x64.ActiveCfg = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|x64.Build.0 = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|x86.ActiveCfg = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Debug|x86.Build.0 = Debug|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|Any CPU.ActiveCfg = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|Any CPU.Build.0 = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|x64.ActiveCfg = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|x64.Build.0 = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|x86.ActiveCfg = Release|Any CPU
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1}.Release|x86.Build.0 = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|Any CPU.Build.0 = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|x64.ActiveCfg = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|x64.Build.0 = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|x86.ActiveCfg = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Debug|x86.Build.0 = Debug|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|Any CPU.ActiveCfg = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|Any CPU.Build.0 = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|x64.ActiveCfg = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|x64.Build.0 = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|x86.ActiveCfg = Release|Any CPU
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4}.Release|x86.Build.0 = Release|Any CPU
+ 	EndGlobalSection
+ 	GlobalSection(SolutionProperties) = preSolution
+ 		HideSolutionNode = FALSE
+@@ -226,6 +254,8 @@ Global
+ 		{C7F64F63-86AD-4976-B172-5BB6E93BC67B} = {9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}
+ 		{A977E0C2-4216-4411-966C-74CB24F8C2B1} = {9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}
+ 		{1A34617A-A97A-4C63-A29F-0D5FC600C3F3} = {9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}
++		{6A05CA62-DA7B-4E46-B4B6-0D31C3791BA1} = {9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}
++		{9182CAE6-0B7B-441C-B384-46CC2006A5F4} = {9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}
+ 	EndGlobalSection
+ 	GlobalSection(ExtensibilityGlobals) = postSolution
+ 		SolutionGuid = {6CB26318-014D-4959-8116-07FD055D941A}
+diff --git a/Plugins/HealthBars/HealthBars.cs b/Plugins/HealthBars/HealthBars.cs
+index 9c7fd085c421d3d4320539fe0bc5e63c9aa76ff2..3e73ea3f67d145030f7f2f2a329ba5319b64ee18 100644
+--- a/Plugins/HealthBars/HealthBars.cs
++++ b/Plugins/HealthBars/HealthBars.cs
+@@ -180,7 +180,7 @@ namespace HealthBars
+                 return;
+             }
+ 
+-            if (!this.Settings.DrawWhenGameInBackground && !Core.Process.Foreground)
++            if (!this.Settings.DrawWhenGameInBackground && !Core.Process.IsGameOrOverlayForeground)
+             {
+                 return;
+             }
+diff --git a/Plugins/LootValue/LootValueCore.cs b/Plugins/LootValue/LootValueCore.cs
+index f1780aeb7527e4af89aca09bc654a8086e3d55e1..fab4b26a914378442ee3f66bab52e25f6b7f1207 100644
+--- a/Plugins/LootValue/LootValueCore.cs
++++ b/Plugins/LootValue/LootValueCore.cs
+@@ -310,7 +310,7 @@ namespace LootValue
+                 this.DrawDiagnosticsWindow();
+             }
+ 
+-            if (this.Settings.HideWhenGameInBackground && !Core.Process.Foreground)
++            if (this.Settings.HideWhenGameInBackground && !Core.Process.IsGameOrOverlayForeground)
+             {
+                 return;
+             }
+diff --git a/Plugins/PreloadAlert/PreloadAlert.cs b/Plugins/PreloadAlert/PreloadAlert.cs
+index 7a9ed4648047ca043759e565a28a3aba3d56417c..150571c4545b00064ca4f385d0e323836832e6ef 100644
+--- a/Plugins/PreloadAlert/PreloadAlert.cs
++++ b/Plugins/PreloadAlert/PreloadAlert.cs
+@@ -104,7 +104,7 @@ namespace PreloadAlert
+         public override void DrawUI()
+         {
+             if (this.Settings.EnableHideUi && this.Settings.Locked &&
+-                (!Core.Process.Foreground || Core.States.GameCurrentState != GameStateTypes.InGameState))
++                (!Core.Process.IsGameOrOverlayForeground || Core.States.GameCurrentState != GameStateTypes.InGameState))
+             {
+                 return;
+             }
+diff --git a/Plugins/Radar/LineWalker.cs b/Plugins/Radar/LineWalker.cs
+index 60b5070feb991287c26bf106e609fd0e645eebbc..e48c8aaaa6a8f900b06dbd737e8cce64bad343e0 100644
+--- a/Plugins/Radar/LineWalker.cs
++++ b/Plugins/Radar/LineWalker.cs
+@@ -26,6 +26,9 @@ namespace Radar
+             int y,
+             HashSet<(int, int)>? doorOverrides = null)
+         {
++            if (bytesPerRow <= 0 || x < 0 || y < 0 || x / 2 >= bytesPerRow || y >= walkableData.Length / bytesPerRow)
++                return false;
++
+             if (doorOverrides != null && doorOverrides.Contains((x, y)))
+             {
+                 return true;
+@@ -33,11 +36,6 @@ namespace Radar
+ 
+             var byteIndex = (y * bytesPerRow) + (x / 2);
+ 
+-            if ((uint)byteIndex >= (uint)walkableData.Length)
+-            {
+-                return false;
+-            }
+-
+             var shift = ((x & 1) == 0) ? 0 : 4;
+             var value = (walkableData[byteIndex] >> shift) & 0xF;
+             return value != 0;
+diff --git a/Plugins/Radar/Localization/de-DE.json b/Plugins/Radar/Localization/de-DE.json
+index c2dd8a5b071813bf8a8c5f2cc3f1a3e539e8118d..f85ae1ed9244dc10cb59ef7cde93c5da9106ff9c 100644
+--- a/Plugins/Radar/Localization/de-DE.json
++++ b/Plugins/Radar/Localization/de-DE.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Belohnungsaltäre im Wildwald anzeigen",
+   "plugin.description": "Zeichnet Karte, Minimap-Icons, POI-Marker und optionale Pfade über das Spiel.",
+   "button.add": "Hinzufügen",
+   "button.add_poi": "POI hinzufügen",
+diff --git a/Plugins/Radar/Localization/en-US.json b/Plugins/Radar/Localization/en-US.json
+index 098c67cfb4549109f7f93a1e52a2110fc91b6d3a..224e7e9d69ab82caa3b5360c24af2b396dc0e71f 100644
+--- a/Plugins/Radar/Localization/en-US.json
++++ b/Plugins/Radar/Localization/en-US.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Show Wildwood reward altars",
+   "plugin.description": "Draws map, minimap icons, POI markers, and optional paths over the game.",
+   "button.add": "Add",
+   "button.add_poi": "Add POI",
+diff --git a/Plugins/Radar/Localization/es-ES.json b/Plugins/Radar/Localization/es-ES.json
+index 39722c3df6c8e53379d5d5ea4381a901963799bb..2821fd7837c1fabd0f9c899e4f9bf69c42978449 100644
+--- a/Plugins/Radar/Localization/es-ES.json
++++ b/Plugins/Radar/Localization/es-ES.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Mostrar los altares de recompensas del Bosque Salvaje",
+   "plugin.description": "Dibuja mapa, iconos del minimapa, marcadores POI y rutas opcionales sobre el juego.",
+   "button.add": "Agregar",
+   "button.add_poi": "Agregar PDI",
+diff --git a/Plugins/Radar/Localization/fr-FR.json b/Plugins/Radar/Localization/fr-FR.json
+index 2d568ff2d555235a1fa8222b8a65906567df3019..6054924b0481a474bc60e8ce43633d4e7ff22c19 100644
+--- a/Plugins/Radar/Localization/fr-FR.json
++++ b/Plugins/Radar/Localization/fr-FR.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Afficher les autels de récompense de la forêt sauvage",
+   "plugin.description": "Dessine carte, icones de mini-carte, marqueurs POI et chemins optionnels sur le jeu.",
+   "button.add": "Ajouter",
+   "button.add_poi": "Ajouter un POI",
+diff --git a/Plugins/Radar/Localization/ja-JP.json b/Plugins/Radar/Localization/ja-JP.json
+index 9f24796858fb826e3b71b95fa14fde20eb7ad254..9934d7686b8fee841fe5e3edda7d55cec1569c3a 100644
+--- a/Plugins/Radar/Localization/ja-JP.json
++++ b/Plugins/Radar/Localization/ja-JP.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "ワイルドウッドの報酬祭壇を表示",
+   "plugin.description": "ゲーム上にマップ、ミニマップアイコン、POI マーカー、任意の経路を描画します。",
+   "button.add": "追加",
+   "button.add_poi": "POIの追加",
+diff --git a/Plugins/Radar/Localization/ko-KR.json b/Plugins/Radar/Localization/ko-KR.json
+index f90cc8112abbffe516f2cf9b88ee946688919ae9..fbafd707bf7a52418d4d1a7b64ee424ee945a36c 100644
+--- a/Plugins/Radar/Localization/ko-KR.json
++++ b/Plugins/Radar/Localization/ko-KR.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "야생림 보상 제단 표시",
+   "plugin.description": "게임 위에 지도, 미니맵 아이콘, POI 마커와 선택적 경로를 그립니다.",
+   "button.add": "추가하다",
+   "button.add_poi": "POI 추가",
+diff --git a/Plugins/Radar/Localization/pt-BR.json b/Plugins/Radar/Localization/pt-BR.json
+index 39691e62baf85ec28db03bcd6f1ff5b92029a063..53378710b10debed6879c0ac6d7e71ead35f019e 100644
+--- a/Plugins/Radar/Localization/pt-BR.json
++++ b/Plugins/Radar/Localization/pt-BR.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Mostrar altares de recompensa do Bosque Selvagem",
+   "plugin.description": "Desenha mapa, ícones do minimapa, marcadores de POI e caminhos opcionais sobre o jogo.",
+   "button.add": "Adicionar",
+   "button.add_poi": "Adicionar PI",
+diff --git a/Plugins/Radar/Localization/ru-RU.json b/Plugins/Radar/Localization/ru-RU.json
+index c42db6f57088e8f20b9f53ee648b1f645809f9d3..814231fa0a3f359efe97e4bc6a9956f47ff2bf7d 100644
+--- a/Plugins/Radar/Localization/ru-RU.json
++++ b/Plugins/Radar/Localization/ru-RU.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "Показывать алтари с наградами в лесу светляков",
+   "plugin.description": "Рисует поверх игры карту, иконки миникарты, POI-маркеры и опциональные пути.",
+   "button.add": "Добавлять",
+   "button.add_poi": "Добавить POI",
+diff --git a/Plugins/Radar/Localization/th-TH.json b/Plugins/Radar/Localization/th-TH.json
+index 30c530478224bd3a53763b9647dd3cab9f429f36..0d6b45319a80236f0c3d99739be9d7e017b2346f 100644
+--- a/Plugins/Radar/Localization/th-TH.json
++++ b/Plugins/Radar/Localization/th-TH.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "แสดงแท่นบูชารางวัลในป่าวิริเดียน",
+   "plugin.description": "วาดแผนที่ ไอคอนมินิแมป เครื่องหมาย POI และเส้นทางเสริมบนเกม",
+   "button.add": "เพิ่ม",
+   "button.add_poi": "เพิ่มจุดที่น่าสนใจ",
+diff --git a/Plugins/Radar/Localization/zh-CN.json b/Plugins/Radar/Localization/zh-CN.json
+index 882c2d853ac148ded25e702c8499c45c88dcaa99..ef6659687ff1ef15b8de9936c3f6deff37b1d890 100644
+--- a/Plugins/Radar/Localization/zh-CN.json
++++ b/Plugins/Radar/Localization/zh-CN.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "显示荒林奖励祭坛",
+   "plugin.description": "在游戏上叠加地图、迷你地图图标、兴趣点标记和可选路径。",
+   "button.add": "添加",
+   "button.add_poi": "添加 POI",
+diff --git a/Plugins/Radar/Localization/zh-Hant.json b/Plugins/Radar/Localization/zh-Hant.json
+index 009e9a5de6e7505a0af279f21fa1b41e00f6a7e2..8d878945b47a0c0f50775adb2fa1187ad4390d23 100644
+--- a/Plugins/Radar/Localization/zh-Hant.json
++++ b/Plugins/Radar/Localization/zh-Hant.json
+@@ -1,4 +1,5 @@
+ {
++  "settings.wildwood_rewards": "顯示荒林獎勵祭壇",
+   "plugin.description": "在遊戲上疊加地圖、迷你地圖圖示、興趣點標記和可選路徑。",
+   "button.add": "添加",
+   "button.add_poi": "添加 POI",
+diff --git a/Plugins/Radar/Pathfinder.cs b/Plugins/Radar/Pathfinder.cs
+index 791c8a29d29c411b946c67d7f208fb613077f954..6a80a8f0be44203a86a576b801a901c986606423 100644
+--- a/Plugins/Radar/Pathfinder.cs
++++ b/Plugins/Radar/Pathfinder.cs
+@@ -112,45 +112,77 @@ namespace Radar
+                 }
+             }
+ 
+-            // Already there
+-            if (startX == endX && startY == endY)
++            var rawPath = Search(walkableData, bytesPerRow, startX, startY,
++                (x, y) => Vector2.Distance(new(x, y), new(endX, endY)), doorOverrides, maxIterations);
++            return rawPath == null ? null : SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
++        }
++
++        // Terrain POIs are tile origins. The closest accessible approach can be anywhere
++        // on the tile, and a different side of the tile can be in a disconnected room.
++        internal static List<Vector2>? FindPathToTiles(
++            byte[] walkableData, int bytesPerRow, Vector2 start, IReadOnlyList<Vector2> tiles,
++            int tileSize, HashSet<(int, int)>? doorOverrides)
++        {
++            if (tiles.Count == 0 || tileSize <= 0) return null;
++            var startX = (int)Math.Round(start.X);
++            var startY = (int)Math.Round(start.Y);
++            if (!TryFindNearestWalkable(walkableData, bytesPerRow, startX, startY, doorOverrides,
++                    out startX, out startY, maxRadius: 3))
++                return null;
++
++            float ToClosestTile(int x, int y)
+             {
+-                return new List<Vector2> { new(startX, startY) };
++                float nearest = float.PositiveInfinity;
++                foreach (var tile in tiles)
++                {
++                    var dx = x - Math.Clamp(x, tile.X, tile.X + tileSize - 1);
++                    var dy = y - Math.Clamp(y, tile.Y, tile.Y + tileSize - 1);
++                    nearest = Math.Min(nearest, dx * dx + dy * dy);
++                    if (nearest == 0) break;
++                }
++                return MathF.Sqrt(nearest);
+             }
+ 
++            if (ToClosestTile(startX, startY) > DefaultMaxDistance) return null;
++            var route = Search(walkableData, bytesPerRow, startX, startY,
++                ToClosestTile, doorOverrides, DefaultMaxIterations);
++            if (route == null || route.Count < 3) return route;
++
++            // Keep the exact grid route while collapsing straight runs for rendering.
++            var result = new List<Vector2> { route[0] };
++            for (int i = 1; i < route.Count - 1; i++)
++                if (route[i] - route[i - 1] != route[i + 1] - route[i]) result.Add(route[i]);
++            result.Add(route[^1]);
++            return result;
++        }
++
++        private static List<Vector2>? Search(byte[] walkableData, int bytesPerRow, int startX, int startY,
++            Func<int, int, float> heuristic, HashSet<(int, int)>? doorOverrides, int maxIterations)
++        {
+             var startKey = (startX, startY);
+-            var goalKey = (endX, endY);
+ 
+             // A* data structures
+             var openSet = new PriorityQueue<(int x, int y), float>();
+             var cameFrom = new Dictionary<(int x, int y), (int x, int y)>();
+             var gScore = new Dictionary<(int x, int y), float>();
+ 
+-            float Heuristic(int x, int y)
+-            {
+-                var dx = endX - x;
+-                var dy = endY - y;
+-                return MathF.Sqrt((dx * dx) + (dy * dy));
+-            }
+-
+             gScore[startKey] = 0f;
+-            openSet.Enqueue(startKey, Heuristic(startX, startY));
++            openSet.Enqueue(startKey, heuristic(startX, startY));
+ 
+             var iterations = 0;
+ 
+-            while (openSet.Count > 0 && iterations < maxIterations)
++            while (iterations < maxIterations && openSet.TryDequeue(out var current, out float priority))
+             {
+                 iterations++;
+-                var current = openSet.Dequeue();
++                var currentG = gScore[current];
++                float remaining = heuristic(current.x, current.y);
++                if (priority > currentG + remaining) continue;
+ 
+-                if (current == goalKey)
++                if (remaining == 0)
+                 {
+-                    var rawPath = ReconstructPath(cameFrom, current, startKey);
+-                    return SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
++                    return ReconstructPath(cameFrom, current, startKey);
+                 }
+ 
+-                var currentG = gScore[current];
+-
+                 // Expand neighbors
+                 foreach (var (dx, dy, moveCost) in Neighbors)
+                 {
+@@ -183,7 +215,7 @@ namespace Radar
+                     {
+                         cameFrom[neighborKey] = current;
+                         gScore[neighborKey] = tentativeG;
+-                        var fScore = tentativeG + Heuristic(nx, ny);
++                        var fScore = tentativeG + heuristic(nx, ny);
+                         openSet.Enqueue(neighborKey, fScore);
+                     }
+                 }
+diff --git a/Plugins/Radar/Radar.cs b/Plugins/Radar/Radar.cs
+index 9d50fa20059aadc4d8150f4eb9e7d7a4d43c4160..71e9a0280a60027b1628a8231b2137d07c6a0ffe 100644
+--- a/Plugins/Radar/Radar.cs
++++ b/Plugins/Radar/Radar.cs
+@@ -10,7 +10,6 @@ namespace Radar
+     using System.IO;
+     using System.Linq;
+     using System.Numerics;
+-    using System.Runtime.InteropServices;
+     using System.Threading;
+     using System.Threading.Tasks;
+     using Coroutine;
+@@ -42,6 +41,8 @@ namespace Radar
+         // terrain variants) live under this folder; matching the prefix combines them all.
+         private const string RunestoneTgtPrefix = "Metadata/Terrain/Leagues/Expedition/Tiles/CampaignRunes/";
+ 
++        private readonly RedValeObelisks redValeObelisks = new();
++        private readonly HoltenEstateStairs holtenEstateStairs = new();
+         private readonly string delveChestStarting = "Metadata/Chests/DelveChests/";
+         private readonly Dictionary<uint, string> delveChestCache = new();
+ 
+@@ -151,6 +152,7 @@ namespace Radar
+             ImGui.Checkbox(this.PluginText.Label("settings.hide_hideout_town", "Hide Radar when in Hideout/Town", "RadarHideHideoutTown"), ref this.Settings.DrawWhenNotInHideoutOrTown);
+             ImGui.Checkbox(this.PluginText.Label("settings.hide_background", "Hide Radar when game is in the background", "RadarHideBackground"), ref this.Settings.DrawWhenForeground);
+             ImGui.Checkbox(this.PluginText.Label("settings.hide_paused", "Hide Radar when game is paused", "RadarHidePaused"), ref this.Settings.DrawWhenNotPaused);
++            ImGui.Checkbox(this.PluginText.Label("settings.wildwood_rewards", "Show Wildwood reward altars", "RadarWildwoodRewards"), ref this.Settings.ShowWildwoodRewards);
+             if (ImGui.Checkbox(this.PluginText.Label("settings.modify_culling_window", "Modify Large Map Culling Window", "RadarModifyCullingWindow"), ref this.Settings.ModifyCullWindow))
+             {
+                 if (this.Settings.ModifyCullWindow)
+@@ -394,16 +396,9 @@ namespace Radar
+                 return;
+             }
+ 
+-            var gameForeground = Core.Process.Foreground;
+-            if ((this.Settings.DrawWhenForeground && !gameForeground) ||
++            if ((this.Settings.DrawWhenForeground && !Core.Process.IsGameOrOverlayForeground) ||
+                 (this.Settings.DrawWhenNotPaused && gameState != GameStateTypes.InGameState))
+             {
+-                if (this.Settings.ShowRouteLegend && this.routeLegend.Count > 0 && IsOverlayForeground())
+-                {
+-                    // Clicking the legend focuses the overlay. Keep its last rows available for the drag.
+-                    this.DrawRouteLegend();
+-                }
+-
+                 return;
+             }
+ 
+@@ -434,6 +429,7 @@ namespace Radar
+                 }
+             }
+ 
++            this.redValeObelisks.Update(areaDetails.Id, currentAreaInstance);
+             this.CollectEntityPaths();
+             this.RebuildEntityPaths();
+             this.RebuildTrackedNodes();
+@@ -467,7 +463,7 @@ namespace Radar
+                 this.DrawTgtFiles(largeMapRealCenter, trackingPos, trackingHeight);
+                 this.DrawDirectionLines(largeMapRealCenter, trackingPos, trackingHeight);
+                 this.DrawTgtIcons(largeMapRealCenter, trackingPos, trackingHeight, largeMapModifiedZoom * 5f);
+-                this.DrawMapIcons(largeMapRealCenter, trackingPos, trackingHeight, largeMapModifiedZoom * 5f);
++                this.DrawMapIcons(largeMapRealCenter, trackingPos, trackingHeight, largeMapModifiedZoom * 5f, showRewardNames: true);
+                 this.DrawEntityPaths(largeMapRealCenter, trackingPos, trackingHeight);
+                 ImGui.End();
+             }
+@@ -675,7 +671,7 @@ namespace Radar
+             var clipMin = ImGui.GetWindowPos();
+             var clipMax = clipMin + ImGui.GetWindowSize();
+ 
+-            void drawString(string text, Vector2 location, Vector2 stringImGuiSize, bool drawBackground)
++            void drawString(string text, Vector2 location, Vector2 stringImGuiSize, bool drawBackground, uint? textColor = null)
+             {
+                 float height = 0;
+                 if (location.X < currentAreaInstance.GridHeightData[0].Length &&
+@@ -705,7 +701,7 @@ namespace Radar
+                     ImGui.GetFont(),
+                     ImGui.GetFontSize(),
+                     textMin,
+-                    col,
++                    textColor ?? col,
+                     text);
+             }
+ 
+@@ -734,6 +730,10 @@ namespace Radar
+             }
+             else if (this.Settings.ShowImportantPOI)
+             {
++                foreach (var point in this.redValeObelisks.Targets)
++                    drawString(RedValeObelisks.Name, point, this.GetTextHalfSize(RedValeObelisks.Name),
++                        this.Settings.EnablePOIBackground, ImGuiHelper.Color(255, 203, 86, 255));
++
+                 if (this.Settings.ImportantTgts.TryGetValue(this.currentAreaName, out var importantTgtsOfCurrentArea))
+                 {
+                     foreach (var tile in importantTgtsOfCurrentArea)
+@@ -795,6 +795,8 @@ namespace Radar
+             var actualPlayerPos = new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y);
+             var pPos = actualPlayerPos;
+             var gridHeightData = currentAreaInstance.GridHeightData;
++            var drawHoltenStairs = showSmooth && this.currentAreaName == HoltenEstateStairs.AreaId;
++            int tileSize = GameOffsets.Objects.States.InGameState.TileStructure.TileToGridConversion;
+ 
+             // Build door-override map: open doors force their cells to walkable
+             var doorOverrides = LineWalker.BuildDoorOverrideMap(currentAreaInstance);
+@@ -830,11 +832,22 @@ namespace Radar
+ 
+             // --- Collect POI snapshot ---
+             var poiSnapshot = new List<(string cacheKey, Vector2 gridPos, string name, IconPicker? icon)>();
++            for (int index = 0; index < this.redValeObelisks.Targets.Count; index++)
++            {
++                var point = this.redValeObelisks.Targets[index];
++                poiSnapshot.Add(($"red-vale-obelisk|{point.X}:{point.Y}", point,
++                    RedValeObelisks.Name, this.Settings.RouteQuestIcon));
++            }
+ 
+             void CollectFrom(Dictionary<string, string> tileDict, string prefix)
+             {
+                 foreach (var tile in tileDict)
+                 {
++                    if (drawHoltenStairs && HoltenEstateStairs.IsStairTile(tile.Key))
++                    {
++                        continue;
++                    }
++
+                     if (currentAreaInstance.TgtTilesLocations.TryGetValue(tile.Key, out var locations))
+                     {
+                         var legendIcon = this.Settings.ShowRouteLegend ? this.GetTerrainRouteIcon(tile.Key, tile.Value) : null;
+@@ -858,7 +871,10 @@ namespace Radar
+                 CollectFrom(importantTgtsOfAllAreas, "common");
+             }
+ 
+-            if (poiSnapshot.Count == 0)
++            var holtenApproaches = drawHoltenStairs
++                ? this.holtenEstateStairs.GetApproaches(currentAreaInstance.TgtTilesLocations)
++                : Array.Empty<Vector2>();
++            if (poiSnapshot.Count == 0 && holtenApproaches.Length == 0)
+             {
+                 return;
+             }
+@@ -888,6 +904,8 @@ namespace Radar
+                     var doors = doorOverrides;
+                     var segs = forceFull ? 0 : this.Settings.PathRecomputeSegments;
+                     var oldCache = this.poiPathCache;
++                    var areaAddress = currentAreaInstance.Address;
++                    var areaHash = currentAreaInstance.AreaHash;
+                     this.pendingPathTask = Task.Run(() =>
+                     {
+                         var newCache = new Dictionary<string, List<Vector2>?>();
+@@ -897,8 +915,16 @@ namespace Radar
+                             newCache[key] = ComputePath(wd, bpr, pp, pos, doors, prev, segs);
+                         }
+ 
++                        if (holtenApproaches.Length > 0)
++                        {
++                            newCache[HoltenEstateStairs.CacheKey] = Pathfinder.FindPathToTiles(
++                                wd, bpr, pp, holtenApproaches, tileSize, doors);
++                        }
++
+                         // Atomically swap the cache — render thread sees old or new, never torn
+-                        Interlocked.Exchange(ref this.poiPathCache, newCache);
++                        var current = Core.States.InGameStateObject.CurrentAreaInstance;
++                        if (current.Address == areaAddress && current.AreaHash == areaHash)
++                            Interlocked.Exchange(ref this.poiPathCache, newCache);
+                     });
+                 }
+             }
+@@ -960,26 +986,40 @@ namespace Radar
+                     cachedPath != null && cachedPath.Count > 1)
+                 {
+                     this.AddRouteLegendEntry(name, paletteColor, icon);
+-                    var prevScreen = playerScreen;
+-                    for (var pi = 1; pi < cachedPath.Count; pi++)
+-                    {
+-                        var pt = cachedPath[pi];
+-                        float ptHeight = 0;
+-                        var ix = (int)pt.X;
+-                        var iy = (int)pt.Y;
+-                        if (ix >= 0 && ix < gridHeightData[0].Length &&
+-                            iy >= 0 && iy < gridHeightData.Length)
+-                        {
+-                            ptHeight = gridHeightData[iy][ix];
+-                        }
++                    DrawPath(cachedPath, playerScreen, paletteColor);
++                }
++            }
+ 
+-                        var ptFpos = Helper.DeltaInWorldToMapDelta(pt - trackingPos, -trackingHeight + ptHeight);
+-                        var ptScreen = mapCenter + ptFpos;
+-                        fgDraw.AddLine(prevScreen, ptScreen, paletteColor, thickness + 1f);
+-                        prevScreen = ptScreen;
+-                    }
++            if (holtenApproaches.Length > 0 &&
++                this.poiPathCache.TryGetValue(HoltenEstateStairs.CacheKey, out var stairPath) &&
++                stairPath is { Count: > 1 } &&
++                Vector2.DistanceSquared(stairPath[0], pPos) <= 2 * tileSize * tileSize)
++            {
++                var color = poiPalette[poiColorIndex % poiPalette.Length];
++                this.AddRouteLegendEntry(HoltenEstateStairs.Name, color, this.Settings.BaseIcons["Stairs"]);
++                // Start at the last computed cell. Joining the current position directly to
++                // the next cached turn could draw through a wall after rounding a corner.
++                DrawPath(stairPath, Project(stairPath[0]), color);
++            }
++
++            void DrawPath(List<Vector2> path, Vector2 previous, uint color)
++            {
++                for (int i = 1; i < path.Count; i++)
++                {
++                    var next = Project(path[i]);
++                    fgDraw.AddLine(previous, next, color, thickness + 1f);
++                    previous = next;
+                 }
+             }
++
++            Vector2 Project(Vector2 point)
++            {
++                var x = (int)point.X;
++                var y = (int)point.Y;
++                float height = (uint)y < (uint)gridHeightData.Length && (uint)x < (uint)gridHeightData[y].Length
++                    ? gridHeightData[y][x] : 0;
++                return mapCenter + Helper.DeltaInWorldToMapDelta(point - trackingPos, height - trackingHeight);
++            }
+         }
+ 
+         private IconPicker GetTerrainRouteIcon(string tile, string name)
+@@ -1073,19 +1113,6 @@ namespace Radar
+             ImGui.PopStyleVar(2);
+         }
+ 
+-        private static bool IsOverlayForeground()
+-        {
+-            var window = GetForegroundWindow();
+-            return window != IntPtr.Zero && GetWindowThreadProcessId(window, out var processId) != 0 &&
+-                processId == (uint)Environment.ProcessId;
+-        }
+-
+-        [DllImport("user32.dll")]
+-        private static extern IntPtr GetForegroundWindow();
+-
+-        [DllImport("user32.dll")]
+-        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+-
+         private void DrawTgtIcons(Vector2 mapCenter, Vector2 trackingPos, float trackingHeight, float iconSizeMultiplier)
+         {
+             var fgDraw = ImGui.GetWindowDrawList();
+@@ -1172,7 +1199,26 @@ namespace Radar
+             }
+         }
+ 
+-        private void DrawMapIcons(Vector2 mapCenter, Vector2 trackingPos, float trackingHeight, float iconSizeMultiplier)
++        private static void DrawWildwoodReward(ImDrawListPtr draw, Vector2 position, bool showName)
++        {
++            float radius = ImGui.GetFontSize() * 0.36f;
++            var up = position - new Vector2(0, radius);
++            var right = position + new Vector2(radius, 0);
++            var down = position + new Vector2(0, radius);
++            var left = position - new Vector2(radius, 0);
++            var color = ImGuiHelper.Color(240, 201, 118, 255);
++            draw.AddQuadFilled(up, right, down, left, color);
++            draw.AddQuad(up, right, down, left, ImGuiHelper.Color(20, 17, 13, 255), 1.5f);
++            if (!showName) return;
++
++            var size = ImGui.CalcTextSize(WildwoodRewards.Name);
++            var textPosition = position + new Vector2(-size.X / 2, radius + 2);
++            draw.AddRectFilled(textPosition - new Vector2(4, 2), textPosition + size + new Vector2(4, 2),
++                ImGuiHelper.Color(20, 17, 13, 220), 3f);
++            draw.AddText(textPosition, color, WildwoodRewards.Name);
++        }
++
++        private void DrawMapIcons(Vector2 mapCenter, Vector2 trackingPos, float trackingHeight, float iconSizeMultiplier, bool showRewardNames = false)
+         {
+             var fgDraw = ImGui.GetWindowDrawList();
+             var currentAreaInstance = Core.States.InGameStateObject.CurrentAreaInstance;
+@@ -1218,6 +1264,12 @@ namespace Radar
+             foreach (var entity in currentAreaInstance.AwakeEntities)
+             {
+                 var entityValue = entity.Value;
++                var isWildwoodAltar = this.Settings.ShowWildwoodRewards && WildwoodRewards.IsAltar(entityValue.Path);
++                if (isWildwoodAltar && !WildwoodRewards.CanShow(entityValue))
++                {
++                    continue;
++                }
++
+                 var isLoathsomeMire = entityValue.Path.StartsWith(LoathsomeMirePath, StringComparison.Ordinal);
+                 var isDeliriumShardBoss = entityValue.Path.StartsWith(DeliriumShardBossPath, StringComparison.Ordinal);
+                 var isAzmeriSpiritCandidate = entityValue.Path.StartsWith(
+@@ -1235,6 +1287,7 @@ namespace Radar
+                 }
+ 
+                 if (entityValue.EntityState == EntityStates.Useless &&
++                    !isWildwoodAltar &&
+                     !hasAzmeriMinimapIcon &&
+                     !isLoathsomeMire &&
+                     !isDeliriumShardBoss)
+@@ -1256,6 +1309,12 @@ namespace Radar
+                     continue;
+                 }
+ 
++                if (isWildwoodAltar)
++                {
++                    DrawWildwoodReward(fgDraw, screenPos, showRewardNames);
++                    continue;
++                }
++
+                 var iconSizeMultiplierVector = Vector2.One * iconSizeMultiplier;
+ 
+                 void DrawIcon(IconPicker icon)
+diff --git a/Plugins/Radar/RadarSettings.cs b/Plugins/Radar/RadarSettings.cs
+index 13127bf880571cacb72943f244e820cbccf117ba..cddbd62edcbdd2ddf932625ff14e5b760cddc0c4 100644
+--- a/Plugins/Radar/RadarSettings.cs
++++ b/Plugins/Radar/RadarSettings.cs
+@@ -21,6 +21,9 @@ namespace Radar
+         private static readonly Vector2 IconSize = new(64, 64);
+         private static int poiMonsterGroupNumber = 0;
+ 
++        /// <summary>Show unopened Omen Altars from Wildwood encounters.</summary>
++        public bool ShowWildwoodRewards = true;
++
+         /// <summary>
+         /// Prefix shared by all Azmeri Spirit entity paths.
+         /// </summary>
+diff --git a/Plugins/RitualWispAlert/RitualWispAlertCore.cs b/Plugins/RitualWispAlert/RitualWispAlertCore.cs
+index ae7518081a835a2f035429528fad0dd7e62369c7..72a0c4bc9aa48588c6e2499e38e3cc7ea222c775 100644
+--- a/Plugins/RitualWispAlert/RitualWispAlertCore.cs
++++ b/Plugins/RitualWispAlert/RitualWispAlertCore.cs
+@@ -123,7 +123,7 @@ namespace RitualWispAlert
+                 Core.States.GameCurrentState is not (GameStateTypes.InGameState or GameStateTypes.EscapeState)) return;
+ 
+             if (this.Settings.HideWhenGameUnfocusedOrPaused &&
+-                (!Core.Process.Foreground || Core.States.GameCurrentState != GameStateTypes.InGameState)) return;
++                (!Core.Process.IsGameOrOverlayForeground || Core.States.GameCurrentState != GameStateTypes.InGameState)) return;
+ 
+             var inGameState = Core.States.InGameStateObject;
+             var areaInstance = inGameState.CurrentAreaInstance;

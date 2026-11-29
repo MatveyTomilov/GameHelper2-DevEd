@@ -317,6 +317,7 @@ internal sealed partial class GameUiAdapter
         preparedDraft = null;
         var panel = RequireExchange();
         RequireQuote(panel, order);
+        ValidateProtectedStock(order.Pair.Have);
         await FillAmount(panel, order, 8, order.Have, token);
         await FillAmount(panel, order, 5, order.Want, token);
         // Moving focus to the label commits both inputs without placing the order.
@@ -388,7 +389,7 @@ internal sealed partial class GameUiAdapter
         return live;
     }
 
-    private Draft InspectDraft(IntPtr panel, SaleOrder order)
+    private Draft InspectDraft(IntPtr panel, SaleOrder order, bool requirePlaceButton = true)
     {
         var bid = RequireQuote(panel, order, checkCommittedBid: true);
         var gold = ReadNumber(Text(At(panel, 15)));
@@ -397,7 +398,7 @@ internal sealed partial class GameUiAdapter
             throw new MarketUnavailableException("Клиент изменил введённые количества черновика.");
         if (gold is not (> 0 and <= int.MaxValue) || wallet == null || wallet < gold)
             throw new MarketUnavailableException("Клиент не подтвердил стоимость или в рюкзаке недостаточно золота.");
-        if (!HasEnabledPlaceButton(panel))
+        if (requirePlaceButton && !HasEnabledPlaceButton(panel))
             throw new MarketUnavailableException("Кнопка размещения неактивна после фиксации обоих полей.");
         return new(order, generation, (int)gold.Value, bid);
     }

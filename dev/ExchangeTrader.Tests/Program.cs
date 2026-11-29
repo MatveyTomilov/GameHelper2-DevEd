@@ -418,7 +418,10 @@ game = new TestGame
                 adapter.PartiallyFillSubmitted(9, 2);
                 break;
             case 2: adapter.Now = adapter.Now.AddMinutes(2); break;
-            case 3: adapter.Now = adapter.Now.AddMinutes(8); break;
+            case 3:
+                adapter.Now = adapter.Now.AddMinutes(8);
+                adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = new(10, 23);
+                break;
             case 4: adapter.CompleteSubmitted(1); break;
             default: stopAfterRequeue.Cancel(); break;
         }
@@ -455,10 +458,9 @@ await new TradeSession(game, result => end = result, _ => { }).Run(policy with
 {
     MinimumStackValue = 5m, Rules = [new(scrolls.Id, 4, false)]
 }, default);
-Assert(end is { Phase: SessionPhase.FINISHED, Placed: 1, Collected: 2 } && game.Cancels == 1 && game.OrderPolls == 2 &&
-    game.PlacedOrder is { Have: 170, Want: 42 } && game.PlacedOrder.Pair.Have == scrolls &&
-    game.AllDeposits[scrolls.Id] == 174 && game.AllDeposits[actualExalted.Id] == 52,
-    "an order already listed before Start is cancelled at ten minutes and only its verified, unreserved return is relisted");
+Assert(end is { Phase: SessionPhase.FINISHED, Placed: 0, Collected: 0, GoldSpent: 0 } && game.Cancels == 0 &&
+    game.OrderPolls == 0 && game.Existing is { Active: true, RemainingGoods: 174 },
+    "an earlier active order stays untouched and does not trap an otherwise finished session");
 
 game = new TestGame
 {
@@ -467,10 +469,98 @@ game = new TestGame
 };
 game.CustomSides[("Exalted Orb", scrolls.Name)] = new(4, 1);
 game.CustomSides[(scrolls.Name, "Exalted Orb")] = new(1, 5);
-await new TradeSession(game, result => end = result, _ => { }).Run(policy with { MinimumStackValue = 5m }, default);
+await new TradeSession(game, result => end = result, _ => { }).Run(policy with { MinimumStackValue = 5m, RelistPreviousReturns = true }, default);
 Assert(end is { Phase: SessionPhase.FINISHED, Placed: 1, Collected: 2 } && game.Cancels == 0 &&
     game.PlacedOrder?.Have == 174 && game.AllDeposits[scrolls.Id] == 174,
     "a cancellation already acknowledged by the game is recovered once from the live board on a new Start");
+
+game = new TestGame { ProductQuantity = 0, Existing = new(71, null, 174, 43, false, 0, Listed: false, RemainingGoods: 174), ExistingReturn = scrolls };
+await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+Assert(end is { Phase: SessionPhase.FINISHED, Placed: 0, Collected: 1 } && game.AllDeposits[scrolls.Id] == 174,
+    "a pre-session cancelled order returns to the stash and is not silently sold by default");
+
+foreach (int minutes in new[] { 10, 40 })
+{
+    game = new TestGame { KeepPending = true, OnPoll = adapter => adapter.Now = adapter.Now.AddMinutes(minutes) };
+    await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+    Assert(end is { Phase: SessionPhase.FINISHED, Placed: 1, GoldSpent: 100, LeftListed: 1 } &&
+        game.Cancels == 0 && (await game.ReadOrders(default)).Orders.Single().Active && game.OrderPolls == 1,
+        "unchanged quotes at ten minutes and after four intervals leave the original order and its single fee");
+}
+
+game = new TestGame { KeepPending = true, OnPoll = adapter =>
+{
+    adapter.Now = adapter.Now.AddMinutes(10);
+    adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = new(5, 12); // our own order is the best ask
+    adapter.CustomSides[("Chaos Orb", "Exalted Orb")] = new(2, 1);
+} };
+await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+Assert(end is { Phase: SessionPhase.FINISHED, LeftListed: 1 } && game.Cancels == 0 && game.Submissions == 1,
+    "the competing book can contain our own ratio without triggering an undercut of ourselves");
+
+foreach (var limit in new[] { (Budget: 200, Relists: 1, Fee: 100, Count: 2),
+    (Budget: 199, Relists: 1, Fee: 100, Count: 1), (Budget: 250, Relists: 1, Fee: 151, Count: 1),
+    (Budget: 200, Relists: 0, Fee: 100, Count: 1) })
+{
+    game = new TestGame { KeepPending = true, OnPoll = adapter =>
+    {
+        adapter.Now = adapter.Now.AddMinutes(10);
+        adapter.DraftFee = limit.Fee;
+        adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = adapter.OrderPolls == 1 ? new(10, 23) : new(1, 2);
+        adapter.CustomSides[("Chaos Orb", "Exalted Orb")] = new(1, 1);
+    } };
+    await new TradeSession(game, result => end = result, _ => { }).Run(policy with
+        { SessionGoldBudget = limit.Budget, MaxRelistsPerProduct = limit.Relists }, default);
+    Assert(end is { Phase: SessionPhase.FINISHED, LeftListed: 1 } && game.Submissions == limit.Count &&
+        game.Cancels == limit.Count - 1 && end.GoldSpent == 100 * limit.Count && game.OrderPolls == limit.Count,
+        "relist needs a genuinely cheaper ask, a fresh affordable replacement fee, and a remaining per-item retry");
+}
+
+game = new TestGame { KeepPending = true, OnPoll = adapter =>
+{
+    adapter.Now = adapter.Now.AddMinutes(10);
+    adapter.RejectedDraft = product;
+    adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = new(10, 23);
+    adapter.CustomSides[("Chaos Orb", "Exalted Orb")] = new(1, 1);
+} };
+await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+Assert(end is { Phase: SessionPhase.FINISHED, LeftListed: 1 } && game.Cancels == 0 && game.Submissions == 1,
+    "locked goods or a disabled replacement draft leave the original order in place");
+
+game = new TestGame { KeepPending = true, ExtraStock = largeStock[..1], OnPoll = adapter =>
+{
+    adapter.Now = adapter.Now.AddMinutes(10);
+    adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = new(10, 23);
+    adapter.CustomSides[("Chaos Orb", "Exalted Orb")] = new(1, 1);
+} };
+game.CustomSides[(largeProducts[0].Name, "Exalted Orb")] = new(22, 10);
+game.CustomSides[("Exalted Orb", largeProducts[0].Name)] = new(2, 5);
+await new TradeSession(game, result => end = result, _ => { }).Run(policy with { SessionGoldBudget = 200 }, default);
+Assert(end is { Phase: SessionPhase.FINISHED, GoldSpent: 200, Placed: 2, Skipped: 1, LeftListed: 1 } &&
+    game.Cancels == 1 && game.Placed.All(lot => lot.Pair.Have == product) && game.Placed.Last().Want == 22,
+    "a confirmed replacement fee is reserved, so another queued product cannot spend it before the return is listed");
+
+game = new TestGame { KeepPending = true, OnCancel = adapter => adapter.DraftFee = 125, OnPoll = adapter =>
+{
+    adapter.Now = adapter.Now.AddMinutes(10);
+    adapter.CustomSides[("Exalted Orb", "Chaos Orb")] = new(10, 23);
+    adapter.CustomSides[("Chaos Orb", "Exalted Orb")] = new(1, 1);
+} };
+await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+Assert(end is { Phase: SessionPhase.FINISHED, GoldSpent: 100, Placed: 1, Skipped: 1 } &&
+    game.Cancels == 1 && game.AllDeposits[product.Id] == 10,
+    "a replacement fee increase after cancellation leaves the recovered goods in the stash without a second submission");
+
+game = new TestGame { Existing = new(50, new Pair(product, actualExalted), 10, 24, false, 0, RemainingGoods: 10),
+    OnPoll = adapter => adapter.Now = adapter.Now.AddMinutes(10) };
+await new TradeSession(game, result => end = result, _ => { }).Run(policy, default);
+Assert(end is { Phase: SessionPhase.FINISHED, Placed: 0, Remaining: 1 } && game.Cancels == 0 && game.OrderPolls == 1,
+    "a full board of older listings finishes the wait and leaves queued items in the stash");
+
+game = new TestGame();
+await new TradeSession(game, result => end = result, _ => { }).Run(policy with { SessionGoldBudget = 99 }, default);
+Assert(end is { Phase: SessionPhase.FINISHED, Placed: 0, Skipped: 1, GoldSpent: 0 } && game.Submissions == 0,
+    "first placement is checked before the click when its fee exceeds the session ceiling");
 
 game = new TestGame
 {
@@ -534,6 +624,7 @@ try
     {
         Settlement = SettlementMode.Auto, UndercutPercent = 1.5f, UseMinimumStackValue = true,
         MinimumStackSaleValue = 0.25m, ThresholdCurrency = SettlementCurrency.Divine,
+        SessionGoldBudget = 555, MaxRelistsPerProduct = 2, RelistPreviousReturns = true,
         ExcludedItems = new() { ["product"] = "Chaos Orb" }, ExcludedStashTabs = new() { ["b"] = "B" }
     };
     JsonHelper.SafeToFile(settings, settingsPath);
@@ -542,7 +633,9 @@ try
     var persisted = reloaded.ToPolicy();
     Assert(persisted.Settlement == SettlementMode.Auto && persisted.MinimumStackValue == 0.25m &&
         persisted.ThresholdCurrency == SettlementCurrency.Divine && persisted.DiscountBasisPoints == 150 &&
-        persisted.ExcludedTabs.Contains("b") && persisted.Excludes(product), "settings round trip via GameHelper profile");
+        persisted.ExcludedTabs.Contains("b") && persisted.Excludes(product) &&
+        persisted is { SessionGoldBudget: 555, MaxRelistsPerProduct: 2, RelistPreviousReturns: true },
+        "settings round trip via GameHelper profile");
     reloaded.UseMinimumStackValue = false;
     JsonHelper.SafeToFile(reloaded, settingsPath);
     reloaded = JsonHelper.CreateOrLoadJsonFile<ExchangeTraderSettings>(settingsPath);
@@ -587,12 +680,14 @@ sealed class TestGame : IExchangeGame
     internal int ProductQuantity = 10, ProtectedQuantity;
     internal OwnOrder? Existing;
     internal int Submissions, Claims, Cancels;
+    internal int DraftFee = 100;
     internal int OrderPolls, DepositCalls, MarketReads;
     internal int ExchangeOpens;
     internal bool CloseBeforeBoard, CloseWhileQuoting, CloseAfterSubmission;
     private bool exchangeLost;
     internal long DepositedQuantity;
     internal Action<TestGame>? OnPoll;
+    internal Action<TestGame>? OnCancel;
     internal List<int> SubmitOccupancy = [];
     internal int ClaimChunkSize = int.MaxValue, Capacity = 1;
     internal int BackpackStackSize = int.MaxValue;
@@ -719,7 +814,7 @@ sealed class TestGame : IExchangeGame
     public Task<Draft> Prepare(SaleOrder order, CancellationToken token)
     {
         if (order.Pair.Have == RejectedDraft) throw new MarketUnavailableException("I Have не приняло количество.");
-        return Task.FromResult(new Draft(order, generation, 100));
+        return Task.FromResult(new Draft(order, generation, DraftFee));
     }
     public Task SubmitOnce(Draft draft, CancellationToken token)
     {
@@ -751,7 +846,7 @@ sealed class TestGame : IExchangeGame
         submitted[index] = submitted[index] with { RemainingGoods = remaining, Unclaimed = unclaimed };
     }
 
-    public Task<bool> CancelOnce(OwnOrder order, CancellationToken token)
+    public Task<bool> CancelOnce(OwnOrder order, Draft replacement, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!order.Active) throw new InvalidOperationException("Cancelled an inactive order.");
@@ -759,6 +854,7 @@ sealed class TestGame : IExchangeGame
         if (Existing == order) Existing = closed;
         else submitted[submitted.IndexOf(order)] = closed;
         Cancels++;
+        OnCancel?.Invoke(this);
         return Task.FromResult(true);
     }
 

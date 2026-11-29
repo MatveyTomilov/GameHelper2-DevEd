@@ -11,8 +11,10 @@ namespace GameHelper.Ui
     using CoroutineEvents;
     using GameOffsets.Natives;
     using GameOffsets.Objects.UiElement;
+    using Plugin;
     using Settings;
     using Utils;
+    using L = GameHelper.Localization.OverlayLocalization;
 
     internal sealed class NpcQuestAutomation
     {
@@ -26,19 +28,36 @@ namespace GameHelper.Ui
         private const uint Enabled = 0x2000;
         private const uint Interactive = 0x08000000;
         private const ushort Escape = 0x1B;
-        private const int PollMilliseconds = 150;
-        private const int BetweenKeysMilliseconds = 350;
+        private const int PollMilliseconds = 60;
+        private static readonly NpcQuestAutomation Instance = new();
 
         private uint clientPid;
-        private Task<bool>? clientVerified;
+        private NpcQuestClientCheck clientCheck = new();
+        private NpcDialogueProgress progress = new();
         private IntPtr moduleBase;
         private long pollAt;
-        private long nextKeyAt;
-        private DialogueAction? pending;
-        private DialogueAction? lastSent;
 
         internal static void InitializeCoroutines() =>
-            CoroutineHandler.Start(new NpcQuestAutomation().Run());
+            CoroutineHandler.Start(Instance.Run());
+
+        internal static string StatusText()
+        {
+            if (Core.Process.Pid == 0) return L.T("npc.waiting_game", "Waiting for the game.");
+            switch (Instance.clientCheck.Status)
+            {
+                case NpcClientStatus.Checking: return L.T("npc.checking", "Checking the game version.");
+                case NpcClientStatus.Mismatch: return L.T("npc.mismatch", "This game version requires a new dialogue check.");
+                case NpcClientStatus.ReadFailure: return L.T("npc.file_error", "Cannot read the game executable. Retrying in 10 seconds.");
+            }
+            if (PManager.IsGameInputBusy()) return L.T("npc.busy", "Paused while another plugin uses game input.");
+            return Instance.progress.Status switch
+            {
+                DialogueProgressStatus.Confirming => L.T("npc.confirming", "Escape sent. Waiting for the dialogue to change."),
+                DialogueProgressStatus.Advanced => L.T("npc.advanced", "The previous dialogue changed or closed."),
+                DialogueProgressStatus.NeedsPlayer => L.T("npc.manual", "The dialogue did not advance. Continue manually."),
+                _ => L.T("npc.waiting", "Waiting for an NPC dialogue."),
+            };
+        }
 
         private IEnumerator<Wait> Run()
         {
@@ -46,135 +65,92 @@ namespace GameHelper.Ui
             {
                 yield return new Wait(GameHelperEvents.OnPostRender);
                 var now = Environment.TickCount64;
-
                 var game = Core.Process;
-                var ui = Core.States.InGameStateObject.GameUi;
-                if (!Core.GHSettings.AutomateNpcQuests || !game.Foreground ||
-                    SettingsWindow.IsExpanded || Core.GHSettings.EnableControllerMode ||
-                    ui.Address == IntPtr.Zero || ui.ChatParent.IsChatActive || ui.IsAnyLargePanelOtherThanRightOpen)
+                if (game.Pid != this.clientPid)
                 {
-                    this.pending = null;
+                    this.clientPid = game.Pid;
+                    this.moduleBase = IntPtr.Zero;
+                    this.clientCheck = new();
+                    this.progress = new();
+                }
+                if (!Core.GHSettings.AutomateNpcQuests || this.clientPid == 0)
+                {
+                    this.progress.Pause();
                     continue;
                 }
-
-                if (now < this.pollAt)
-                {
-                    continue;
-                }
-
+                if (now < this.pollAt) continue;
                 this.pollAt = now + PollMilliseconds;
-                if (this.IsVerifiedClient(game))
+                if (!this.clientCheck.Update(now, () => this.StartClientCheck(game)) || !CanInspect(game))
                 {
-                    this.ProcessDialogue(game, ui.Address, ui.RightPanel.IsVisible, now);
+                    this.progress.Pause();
+                    continue;
                 }
+                var ui = Core.States.InGameStateObject.GameUi;
+                this.ProcessDialogue(game, ui.Address, ui.RightPanel.IsVisible, now);
             }
         }
 
-        private bool IsVerifiedClient(GameProcess game)
+        private static bool CanInspect(GameProcess game)
         {
-            var pid = game.Pid;
-            if (pid == 0)
-            {
-                return false;
-            }
-
-            if (pid != this.clientPid)
-            {
-                this.clientPid = pid;
-                this.clientVerified = null;
-                this.pending = null;
-                this.lastSent = null;
-            }
-
-            if (this.clientVerified == null)
-            {
-                try
-                {
-                    var module = game.Information.MainModule;
-                    if (module == null)
-                    {
-                        return false;
-                    }
-
-                    this.moduleBase = module.BaseAddress;
-                    var path = module.FileName;
-                    this.clientVerified = Task.Run(() => VerifyClientFile(path));
-                }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-                {
-                    return false;
-                }
-            }
-
-            return this.clientVerified.IsCompletedSuccessfully && this.clientVerified.Result;
+            if (!Core.GHSettings.AutomateNpcQuests || !game.Foreground || SettingsWindow.IsExpanded ||
+                Core.GHSettings.EnableControllerMode || PManager.IsGameInputBusy()) return false;
+            var ui = Core.States.InGameStateObject.GameUi;
+            return ui.Address != IntPtr.Zero && !ui.ChatParent.IsChatActive && !ui.IsAnyLargePanelOtherThanRightOpen &&
+                !ui.IsPassiveSkillTreeOpen;
         }
 
-        private static bool VerifyClientFile(string path)
+        private Task<bool> StartClientCheck(GameProcess game)
         {
-            try
+            var module = game.Information.MainModule ?? throw new IOException("Game module is unavailable.");
+            this.moduleBase = module.BaseAddress;
+            var path = module.FileName;
+            return Task.Run(() =>
             {
                 using var stream = File.OpenRead(path);
-                var supported = Convert.ToHexString(SHA256.HashData(stream)) == ClientSha256;
-                if (!supported)
-                {
-                    Console.WriteLine("[NpcQuestAutomation] Game executable differs from the verified Steam client.");
-                }
-
-                return supported;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Console.WriteLine($"[NpcQuestAutomation] Could not verify game executable: {ex.Message}");
-                return false;
-            }
+                return Convert.ToHexString(SHA256.HashData(stream)) == ClientSha256;
+            });
         }
 
         private void ProcessDialogue(GameProcess game, IntPtr root, bool rightPanelOpen, long now)
         {
-            var action = this.FindAction(game.Handle, root, out var dialog);
-            if (dialog != this.lastSent?.Dialog)
+            var action = this.FindAction(game.Handle, root, out bool hidden);
+            if (action is not { } recognized || rightPanelOpen && !recognized.InventoryOpen)
             {
-                this.lastSent = null;
-            }
-
-            var previous = this.pending;
-            this.pending = rightPanelOpen && action is { InventoryOpen: false } ? null : action;
-            if (this.pending is not { } recognized || recognized != previous || recognized == this.lastSent || now < this.nextKeyAt)
-            {
+                this.progress.ObserveWithoutAction(hidden);
                 return;
             }
+            if (!this.progress.ShouldSend(recognized, now)) return;
 
             try
             {
                 var window = game.Information.MainWindowHandle;
-                if (this.TrySendEscape(game, root, recognized, window))
-                {
-                    this.lastSent = recognized;
-                    this.nextKeyAt = now + BetweenKeysMilliseconds;
-                    Console.WriteLine($"[NpcQuestAutomation] Sent Escape on {recognized.Label} (inventory open: {recognized.InventoryOpen}).");
-                }
+                if (this.TrySendEscape(game, root, recognized, window, out bool complete))
+                    this.progress.RecordEscape(recognized, now, complete);
+                else this.progress.Pause();
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
             {
-                this.pending = null;
+                this.progress.Pause();
             }
         }
 
-        private DialogueAction? FindAction(SafeMemoryHandle reader, IntPtr root, out IntPtr dialog)
+        private DialogueAction? FindAction(SafeMemoryHandle reader, IntPtr root, out bool hidden)
         {
-            dialog = IntPtr.Zero;
+            hidden = false;
             if (!ReadNode(reader, root, out var ui) ||
                 !TryReadChildren(reader, ui, 256, out var top) || top.Length <= 99 ||
-                !ReadVisibleNode(reader, top[22], root, 0x3055528, out var host))
+                !ReadNode(reader, top[22], out var host) || host.ParentPtr != root ||
+                host.Vtable != this.moduleBase + 0x3055528 ||
+                !ReadVisibleNode(reader, top[99], root, 0x2F9F610, out var popups) ||
+                ReadString(reader, top[99] + NameOffset) != "PopupManager" ||
+                !HasVisibleChildren(reader, top[99], popups, 0, out _))
             {
                 return null;
             }
 
-            dialog = top[22];
-            if (!ReadVisibleNode(reader, top[99], root, 0x2F9F610, out var popups) ||
-                ReadString(reader, top[99] + NameOffset) != "PopupManager" ||
-                !HasVisibleChildren(reader, top[99], popups, 0, out _) ||
-                !TryGetNarrativeFrame(reader, dialog, host, out var frameAddress, out var frame))
+            var dialog = top[22];
+            hidden = !UiElementBaseFuncs.IsVisibleChecker(host.Flags);
+            if (hidden || !TryGetNarrativeFrame(reader, dialog, host, out var frameAddress, out var frame))
             {
                 return null;
             }
@@ -346,16 +322,21 @@ namespace GameHelper.Ui
             return true;
         }
 
-        private bool TrySendEscape(GameProcess game, IntPtr root, DialogueAction action, IntPtr window)
+        private bool TrySendEscape(GameProcess game, IntPtr root, DialogueAction action, IntPtr window, out bool complete)
         {
-            return window != IntPtr.Zero && GetForegroundWindow() == window &&
-                GetAsyncKeyState(Escape) >= 0 && GetAsyncKeyState(0x10) >= 0 &&
-                GetAsyncKeyState(0x11) >= 0 && GetAsyncKeyState(0x12) >= 0 &&
-                this.FindAction(game.Handle, root, out _) == action && GetForegroundWindow() == window &&
-                SendInput(2, EscapeInput, Marshal.SizeOf<KeyboardInput>()) == 2;
+            complete = false;
+            if (window == IntPtr.Zero || GetForegroundWindow() != window || game.Pid != this.clientPid ||
+                !CanInspect(game) || this.FindAction(game.Handle, root, out _) != action) return false;
+            var ui = Core.States.InGameStateObject.GameUi;
+            if (ui.Address != root || ui.RightPanel.IsVisible && !action.InventoryOpen || !CanInspect(game) ||
+                GetAsyncKeyState(Escape) < 0 || GetAsyncKeyState(0x10) < 0 ||
+                GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0 ||
+                GetForegroundWindow() != window || PManager.IsGameInputBusy()) return false;
+            uint count = SendInput(2, EscapeInput, Marshal.SizeOf<KeyboardInput>());
+            if (count == 1) SendInput(1, EscapeRelease, Marshal.SizeOf<KeyboardInput>());
+            complete = count == 2;
+            return true;
         }
-
-        private readonly record struct DialogueAction(IntPtr Dialog, IntPtr Button, string Label, string Line, bool InventoryOpen);
 
         // Win32 INPUT containing a KEYBDINPUT in this x64 build.
         [StructLayout(LayoutKind.Explicit, Size = 40)]
@@ -371,6 +352,7 @@ namespace GameHelper.Ui
             new() { Type = 1, VirtualKey = Escape },
             new() { Type = 1, VirtualKey = Escape, Flags = 0x02 },
         ];
+        private static readonly KeyboardInput[] EscapeRelease = [EscapeInput[1]];
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);

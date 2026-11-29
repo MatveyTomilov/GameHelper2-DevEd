@@ -1,0 +1,4 @@
+{
+  "plugin.description": "Show level and progress on the experience bar.",
+  "xp": "Lv. {0} · {1}"
+}

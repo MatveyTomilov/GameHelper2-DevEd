@@ -66,6 +66,9 @@ namespace Radar
                 unknownTerrain = Samples(Array.Empty<string>()),
                 possibleTerrainTransitions = Samples(TransitionWords),
                 possibleTerrainPoi = Samples(PoiWords),
+                redValeObelisks = this.redValeObelisks.Targets.Select(point => new { x = point.X, y = point.Y }).ToArray(),
+                wildwoodAltars = area.AwakeEntities.Values.Where(entity => WildwoodRewards.IsAltar(entity.Path))
+                    .Select(entity => new { entity.Path, available = WildwoodRewards.CanShow(entity) }).ToArray(),
                 transitionEntityCandidates = transitions,
                 walkableBytes = area.GridWalkableData.Length,
                 heightRows = area.GridHeightData.Length,

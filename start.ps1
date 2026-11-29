@@ -8,6 +8,7 @@ param(
     [ValidateRange(1, 100000000)] [int] $ExpectedMaxLife,
     [string] $LogDirectory,
     [switch] $AllowAutomation,
+    [switch] $CheckProfileOnly,
     [switch] $StartExchangeTrader
 )
 
@@ -35,7 +36,25 @@ if (-not $AllowAutomation -and (Test-Path -LiteralPath $metadata -PathType Leaf)
             throw "The saved profile enables $name. Disable it in the profile or explicitly pass -AllowAutomation."
         }
     }
+    $autoBuildConfig = Join-Path $runtime 'Plugins/AutoBuild/config/settings.json'
+    if ($saved.AutoBuild.Enable -eq $true -and (Test-Path -LiteralPath $autoBuildConfig -PathType Leaf)) {
+        $manifestPath = Join-Path $runtime 'developer-build.json'
+        $manifest = if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+        }
+        # A caller can still point this launcher at a previously installed binary.
+        if ($manifest.autoBuildGameInput -isnot [bool] -or $manifest.autoBuildGameInput) {
+            $legacy = Get-Content -LiteralPath $autoBuildConfig -Raw | ConvertFrom-Json -AsHashtable
+            $masterEnabled = -not $legacy.ContainsKey('EnableAutoBuild') -or $legacy.EnableAutoBuild -eq $true
+            $otherActions = $manifest.autoBuildSocketingOnly -ne $true -and $legacy.EnableAutoBuild -eq $true -and
+                $true -in @($legacy.AutoPassiveTree, $legacy.AutoSkillGems, $legacy.AutoSupportGems, $legacy.AutoUpgradeGems, $legacy.AutoEngraveGems)
+            if (($masterEnabled -and $legacy.AutoEquipGems -eq $true) -or $otherActions) {
+                throw 'The AutoBuild plugin in this older runtime is configured to send game input. Explicitly pass -AllowAutomation to use it.'
+            }
+        }
+    }
 }
+if ($CheckProfileOnly) { return }
 
 $tokenDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GameHelper2.Dev'
 [IO.Directory]::CreateDirectory($tokenDirectory) | Out-Null

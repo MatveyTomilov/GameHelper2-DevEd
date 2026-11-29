@@ -6,7 +6,7 @@ internal enum SessionPhase { IDLE, SCANNING, SELLING, WAITING_FOR_SLOT, WAITING_
 
 internal sealed record SessionStatus(SessionPhase Phase, string Detail, int TabsRead = 0, int TabsTotal = 0,
     int Products = 0, int Placed = 0, int Skipped = 0, int Collected = 0, int Deposited = 0,
-    int Queued = 0, int Remaining = 0);
+    int Queued = 0, int Remaining = 0, int GoldSpent = 0, int LeftListed = 0);
 
 internal sealed record TradeProduct(string Id, string Name);
 internal sealed record StashTab(long Key, string Name, string Id, uint Color = 0);
@@ -17,11 +17,12 @@ internal sealed record CurrencyRule(string Key, long Reserve, bool Excluded);
 public enum SettlementMode { Exalted, Divine, Auto }
 public enum SettlementCurrency { Exalted, Divine }
 internal sealed record TradingPolicy(SettlementMode Settlement, int DiscountBasisPoints, IReadOnlyList<CurrencyRule> Rules,
-    IReadOnlySet<string> ExcludedTabs, decimal MinimumStackValue = 0, SettlementCurrency ThresholdCurrency = SettlementCurrency.Exalted)
+    IReadOnlySet<string> ExcludedTabs, decimal MinimumStackValue = 0, SettlementCurrency ThresholdCurrency = SettlementCurrency.Exalted,
+    int SessionGoldBudget = 120_000, int MaxRelistsPerProduct = 1, bool RelistPreviousReturns = false)
 {
     internal bool Excludes(TradeProduct product) => Rules.Any(rule => rule.Excluded && (rule.Key == product.Id || rule.Key == product.Name));
 }
-internal sealed record SaleItem(TradeProduct Product, int Quantity);
+internal sealed record SaleItem(TradeProduct Product, int Quantity, Draft? Replacement = null);
 internal sealed record Pair(TradeProduct Have, TradeProduct Want);
 
 internal readonly record struct Ratio(long Want, long Have)
@@ -82,7 +83,7 @@ internal interface IExchangeGame
     bool HasBackpackSpace(CancellationToken token);
     Task<Draft> Prepare(SaleOrder order, CancellationToken token);
     Task SubmitOnce(Draft draft, CancellationToken token);
-    Task<bool> CancelOnce(OwnOrder order, CancellationToken token);
+    Task<bool> CancelOnce(OwnOrder order, Draft replacement, CancellationToken token);
     Task ClaimBatch(OwnOrder order, bool returnGoods, CancellationToken token);
     Task<DepositResult> Deposit(IReadOnlyDictionary<string, long> proceeds, CancellationToken token);
 }

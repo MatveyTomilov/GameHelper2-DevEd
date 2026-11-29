@@ -43,6 +43,9 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
             bool hasItemExclusions = policy.Rules.Any(rule => rule.Excluded);
             var proceeds = new Dictionary<string, long>(StringComparer.Ordinal);
             var tracked = new Dictionary<long, OrderProgress>();
+            var leftListed = new HashSet<long>();
+            var relists = new Dictionary<string, int>(StringComparer.Ordinal);
+            int reservedGold = 0;
             var reservesFromReturns = new Dictionary<string, long>(StringComparer.Ordinal);
 
             while (true)
@@ -52,7 +55,7 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     var board = await ReadAndCollect();
                     if (queue.Count > 0) continue;
                     if (await RecycleStalledOrder(board)) continue;
-                    int active = board.Orders.Count(order => order.Active && CanClaim(order));
+                    int active = tracked.Count;
                     if (active == 0) break;
 
                     await StoreProceedsWhileTrading();
@@ -61,22 +64,35 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     continue;
                 }
 
-                await AwaitSpace();
+                if (item.Replacement == null && status.GoldSpent + reservedGold >= policy.SessionGoldBudget)
+                {
+                    Skip($"{item.Product.Name} — бюджет комиссий исчерпан или зарезервирован под возвраты.");
+                    queue.Dequeue();
+                    status = status with { Remaining = queue.Count };
+                    continue;
+                }
+                if (!await AwaitSpace()) break;
                 Set(SessionPhase.SELLING, item.Product.Name);
                 try
                 {
                     var prepared = await WithOpenExchange(async () =>
                     {
-                        var priced = await pricing.Price(item, availableQuotes, policy, token);
+                        var quotes = item.Replacement is { } replacement ? [replacement.Order.Pair.Want] : availableQuotes;
+                        var priced = await pricing.Price(item, quotes, policy, token);
+                        if (item.Replacement != null && priced.Sale != item.Replacement.Order)
+                            throw new MarketUnavailableException("Цена замены изменилась. Возвращённый товар оставлен в сундуке.");
                         var (sale, market, _) = priced;
                         var ask = market.Seller.Ratio.Invert();
                         var bid = market.Buyer.Ratio;
                         log($"{item.Product.Name} → {sale.Pair.Want.Name}, ask {ask.Want}:{ask.Have}, bid {bid.Want}:{bid.Have}, лот {sale.Want}:{sale.Have}.");
                         return await orders.Prepare(priced, token);
                     });
+                    int allowance = item.Replacement?.GoldCost ?? policy.SessionGoldBudget - status.GoldSpent - reservedGold;
+                    if (prepared.Draft.GoldCost > allowance)
+                        throw new MarketUnavailableException($"Комиссия {prepared.Draft.GoldCost} превышает доступный бюджет {allowance}.");
                     var order = await orders.Place(prepared, token);
                     if (order.Active) tracked[order.Id] = new(order, game.Now);
-                    status = status with { Placed = status.Placed + 1 };
+                    status = status with { Placed = status.Placed + 1, GoldSpent = checked(status.GoldSpent + prepared.Draft.GoldCost) };
                     var placed = prepared.Draft.Order;
                     log($"{item.Product.Name}: {placed.Have} → {placed.Want} {placed.Pair.Want.Name}, ордер {order.Id}.");
                 }
@@ -85,10 +101,12 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     Skip($"{item.Product.Name} — {ex.Message}");
                 }
                 queue.Dequeue();
+                reservedGold -= item.Replacement?.GoldCost ?? 0;
                 status = status with { Remaining = queue.Count };
             }
             await DepositProceeds();
-            Set(SessionPhase.FINISHED, "Допустимые лоты обработаны, доступная выручка в сундуке.");
+            Set(SessionPhase.FINISHED, queue.Count == 0 ? "Допустимые лоты обработаны, доступная выручка в сундуке." :
+                $"Свободных слотов нет. Оставлено в сундуке лотов: {queue.Count}.");
 
             bool CanClaim(OwnOrder order) => !hasItemExclusions || order.Pair is { } pair &&
                 !policy.Excludes(pair.Want) && (order.RemainingGoods == 0 || !policy.Excludes(pair.Have));
@@ -118,8 +136,9 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                 }
             }
 
-            async Task AwaitSpace()
+            async Task<bool> AwaitSpace()
             {
+                var startedWaiting = game.Now;
                 while (true)
                 {
                     var board = await WithOpenExchange(() => game.ReadOrders(token));
@@ -132,9 +151,11 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     }
                     if (await RecycleStalledOrder(board)) continue;
                     await StoreProceedsWhileTrading();
-                    if (board.HasSpace) return;
+                    if (board.HasSpace) return true;
                     if (!board.Orders.Any(order => order.Active))
                         throw new TradeBlockedException("Все слоты заняты ордерами, которые требуют ручного получения выручки или возврата.");
+                    if (tracked.Count == 0 && game.Now - startedWaiting >= InactivityLimit)
+                        return false;
                     Set(SessionPhase.WAITING_FOR_SLOT,
                         $"Жду свободный слот ({board.Used}/{board.Capacity}). В очереди: {status.Remaining}. Под таймером: {tracked.Count}.");
                     await game.WaitForOrdersPoll(token);
@@ -143,29 +164,67 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
 
             async Task<bool> RecycleStalledOrder(ExchangeOrders board)
             {
-                foreach (long id in tracked.Keys.Where(id => !board.Orders.Any(order => order.Id == id && order.Active)).ToArray())
-                    tracked.Remove(id);
-
+                leftListed.RemoveWhere(id => !board.Orders.Any(order => order.Id == id && order.Active));
+                status = status with { LeftListed = leftListed.Count };
                 OwnOrder? stale = null;
                 var now = game.Now;
-                foreach (var order in board.Orders)
+                // Only a placement acknowledged in this session owns a card. An address can be reused by the UI.
+                foreach (var (id, progress) in tracked.ToArray())
                 {
-                    if (!order.Active || order.RemainingGoods <= 0 || !CanClaim(order)) continue;
-                    if (!tracked.TryGetValue(order.Id, out var progress) || order != progress.Order)
+                    var order = board.Orders.FirstOrDefault(entry => entry.Id == id);
+                    if (order is not { Active: true, RemainingGoods: > 0, Pair: not null } || order.Pair != progress.Order.Pair ||
+                        order.Offered != progress.Order.Offered || order.Requested != progress.Order.Requested || !CanClaim(order))
+                        tracked.Remove(id);
+                    else if (order != progress.Order)
                         tracked[order.Id] = new(order, now);
                     else if (now - progress.ChangedAt >= InactivityLimit)
                         stale ??= order;
                 }
-                if (stale == null) return false;
-
-                string label = stale.Pair?.Have.Name ?? $"Ордер {stale.Id}";
-                Set(SessionPhase.COLLECTING, $"{label}: нет продаж 10 минут, проверяю остаток.");
-                if (!await game.CancelOnce(stale, token)) return true;
+                if (stale?.Pair is not { } pair) return false;
+                var item = new SaleItem(pair.Have, checked((int)stale.RemainingGoods));
+                Draft replacement;
+                try
+                {
+                    int availableGold = policy.SessionGoldBudget - status.GoldSpent - reservedGold;
+                    if (relists.GetValueOrDefault(pair.Have.Id) >= policy.MaxRelistsPerProduct || availableGold == 0)
+                        throw new MarketUnavailableException("Достигнут лимит перевыставлений или комиссий.");
+                    replacement = await WithOpenExchange(async () =>
+                    {
+                        var priced = await pricing.Price(item, [pair.Want], policy, token);
+                        var ask = priced.Market.Seller.Ratio.Invert();
+                        // The best offer can be ours. Discounting our own ask would consume gold without competition.
+                        if ((Int128)ask.Want * stale.Offered >= (Int128)stale.Requested * ask.Have)
+                            throw new MarketUnavailableException("Конкурирующего предложения дешевле нашего нет.");
+                        if (board.Orders.Any(order => order.Active && order.Pair == pair &&
+                            (Int128)ask.Want * order.Offered == (Int128)order.Requested * ask.Have))
+                            throw new MarketUnavailableException("Лучшая цена совпадает с нашим другим ордером.");
+                        return await orders.ReadDraft(priced, token);
+                    });
+                    if (replacement.GoldCost > availableGold)
+                        throw new MarketUnavailableException($"Комиссия {replacement.GoldCost} превышает остаток бюджета {availableGold}.");
+                }
+                catch (MarketUnavailableException ex)
+                {
+                    tracked.Remove(stale.Id);
+                    leftListed.Add(stale.Id);
+                    log($"{pair.Have.Name}: ордер оставлен на бирже. {ex.Message}");
+                    return true;
+                }
+                if ((await game.ReadOrders(token)).Orders.SingleOrDefault(order => order.Id == stale.Id) != stale)
+                    return true;
+                if (!await game.CancelOnce(stale, replacement, token))
+                {
+                    tracked.Remove(stale.Id);
+                    leftListed.Add(stale.Id);
+                    log($"{pair.Have.Name}: перед отменой изменился ордер или черновик. Снятие не подтверждалось.");
+                    return true;
+                }
                 var closed = (await game.ReadOrders(token)).Orders.SingleOrDefault(order => order.Id == stale.Id);
                 if (closed == null || closed.Active)
                     throw new TradeBlockedException("Отмена ордера не подтверждена. Повторного нажатия не было.");
                 log($"Ордер {closed.Id} снят после 10 минут без продаж. Остаток: {closed.RemainingGoods}, выручка: {closed.Unclaimed}.");
-                await RecoverReturn(closed);
+                relists[pair.Have.Id] = relists.GetValueOrDefault(pair.Have.Id) + 1;
+                await RecoverReturn(closed, replacement);
                 return true;
             }
 
@@ -173,11 +232,11 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
             {
                 var cancelled = board.Orders.FirstOrDefault(order => !order.Listed && !order.Complete && order.HasReceipt && CanClaim(order));
                 if (cancelled == null) return false;
-                await RecoverReturn(cancelled);
+                await RecoverReturn(cancelled, null);
                 return true;
             }
 
-            async Task RecoverReturn(OwnOrder closed)
+            async Task RecoverReturn(OwnOrder closed, Draft? replacement)
             {
                 var (returned, product) = await CollectAvailable(closed.Id);
                 tracked.Remove(closed.Id);
@@ -185,10 +244,12 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     (await game.ReadOrders(token)).Orders.Any(order => order.Id == closed.Id))
                     throw new TradeBlockedException("Возврат остатка и освобождение слота не подтверждены.");
                 await StoreProceedsWhileTrading();
-                if (product != null) QueueReturn(product, returned);
+                if (product == null) return;
+                if (replacement != null || policy.RelistPreviousReturns) QueueReturn(product, returned, replacement);
+                else log($"{product.Name}: возвращено {returned} в сундук.");
             }
 
-            void QueueReturn(TradeProduct product, long returned)
+            void QueueReturn(TradeProduct product, long returned, Draft? replacement)
             {
                 stock.ByName.TryGetValue(product.Name, out var initial);
                 if (policy.Excludes(product) || currencies.Any(quote => quote.Id == product.Id || quote.Name == product.Name) ||
@@ -210,7 +271,13 @@ internal sealed class TradeSession(IExchangeGame game, Action<SessionStatus> pub
                     log($"{product.Name}: все {returned} единиц возврата оставлены в резерве.");
                     return;
                 }
-                queue.Enqueue(new(product, checked((int)sellable)));
+                if (replacement != null && (replacement.Order.Pair.Have != product || replacement.Order.Have != sellable))
+                {
+                    log($"{product.Name}: подтверждённый возврат отличается от черновика. Остаток оставлен в сундуке.");
+                    return;
+                }
+                queue.Enqueue(new(product, checked((int)sellable), replacement));
+                reservedGold += replacement?.GoldCost ?? 0;
                 status = status with { Queued = status.Queued + 1, Remaining = queue.Count };
                 log($"{product.Name}: возвращено {returned}, в конец очереди добавлено {sellable}.");
             }

@@ -1,14 +1,16 @@
 # GameHelper2 DevEd
 
-GameHelper2 DevEd — независимая производная версия GameHelper2 для Path of Exile 2. Репозиторий хранит код ExchangeTrader, диагностику, сценарии восстановления и мониторинг upstream. Для полной Windows-сборки используется локальная интеграционная копия исходников. [Оригинальный GameHelper2](https://github.com/Gordin/GameHelper2) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md)
+GameHelper2 DevEd — независимая производная версия GameHelper2 для Path of Exile 2. Репозиторий хранит код аддонов DevEd, изменения для интеграции с ядром, диагностику, сценарии восстановления и мониторинг upstream. Для полной Windows-сборки используется локальная интеграционная копия исходников. [Оригинальный GameHelper2](https://github.com/Gordin/GameHelper2) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md)
 
 ## Обновление GH2
 
 В релизах начиная с `v0.1.1` откройте **Общий → Обновить с GitHub и перезапустить**. GH2 проверит релиз, сохранит профиль и перезапустится из прежней папки. Для отката сохраняется одна предыдущая сборка. Gem Tracker находится в настройках плагина AutoBuild. [Последний релиз](https://github.com/MatveyTomilov/GameHelper2-DevEd/releases/latest)
 
+В AutoBuild окно связок открывается при огранке. Нажатие на камень копирует английское имя в буфер обмена. Тир саппорта отображается отдельно. Пассивки, огранка и установка камней выполняются вручную.
+
 ## Локальная сборка
 
-Требуются Windows x64, PowerShell 7.2+, .NET SDK из `global.json`, Git и локальная интеграционная копия `GameHelper2-DevEd-Local` на базе `402f978`. Сценарий собирает отсоединённый worktree в `artifacts/local-build` и выдаёт путь к Release и SHA‑256.
+Требуются Windows x64, PowerShell 7.2+, .NET SDK из `global.json`, Git и локальная интеграционная копия `GameHelper2-DevEd-Local` на базе `402f978`. Сценарий переносит исходники и применяет патч интеграции в отдельном рабочем дереве `artifacts/local-build`, затем выдаёт путь к Release и SHA‑256.
 
 ```powershell
 ./dev/build-local.ps1 -LocalSource 'E:/Gamegof/GameHelper2-DevEd-Local'

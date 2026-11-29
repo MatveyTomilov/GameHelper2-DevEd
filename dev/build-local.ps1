@@ -27,10 +27,10 @@ foreach ($relative in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'local-i
     [IO.File]::Copy($from, $into, $true)
 }
 
-$radarPatch = Join-Path $PSScriptRoot 'radar-holten-estate.patch'
-& git -C $workspace apply --reverse --check -- $radarPatch 2>$null
+$sourcePatch = Join-Path $PSScriptRoot 'local-source.patch'
+& git -C $workspace apply --reverse --check -- $sourcePatch 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Git-Checked $workspace @('apply', '--', $radarPatch)
+    Git-Checked $workspace @('apply', '--', $sourcePatch)
 }
 
 $snapshot = Git-Checked $deved @('rev-parse', 'HEAD')

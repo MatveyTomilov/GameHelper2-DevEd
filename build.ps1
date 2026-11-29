@@ -52,6 +52,7 @@ try {
     $targets.Add('GameOverlay.sln')
     $targets.Add('dev/SignatureCheck/SignatureCheck.csproj')
     $targets.Add('dev/McpRelay/McpRelay.csproj')
+    $targets.Add('dev/GitHubUpdater/GitHubUpdater.csproj')
     foreach ($plugin in $pins.plugins) {
         Initialize-PluginSource $plugin
         $project = "Plugins/$($plugin.name)/$($plugin.name).csproj"
@@ -83,7 +84,7 @@ try {
     $parent = [IO.Directory]::CreateDirectory((Join-Path $PWD.Path 'artifacts/build')).FullName
     $pending = Join-Path $parent ".$id"
     [void] [IO.Directory]::CreateDirectory($pending)
-    $plugins = @('Atlas2', 'AutoHotKeyTrigger', 'ExchangeTrader', 'HealthBars', 'LootValue',
+    $plugins = @('Atlas2', 'AutoBuild', 'AutoHotKeyTrigger', 'ExchangeTrader', 'ExperienceTracker', 'HealthBars', 'LootValue',
         'PreloadAlert', 'Radar', 'RitualWispAlert') + @($pins.plugins.name)
     foreach ($name in $plugins) {
         if (-not (Test-Path -LiteralPath (Join-Path $runtime "Plugins/$name/$name.dll") -PathType Leaf)) {
@@ -103,17 +104,27 @@ try {
         [IO.File]::Copy($file.FullName, $destination, $false)
         $hashes[$relative] = (Get-FileHash -LiteralPath $destination).Hash
     }
-    foreach ($relative in 'start.ps1', 'PATCH_DAY.md', 'PATCH_RECOVERY.md', 'RECOVERY_REHEARSAL.md', 'SECOND_READINESS_AUDIT.md', 'CURRENT_BASELINE.md') {
+    foreach ($relative in 'start.ps1', 'PATCH_DAY.md', 'PATCH_RECOVERY.md', 'RECOVERY_REHEARSAL.md', 'SECOND_READINESS_AUDIT.md', 'CURRENT_BASELINE.md', 'CREDITS.md', 'THIRD_PARTY_NOTICES.md') {
         $destination = Join-Path $pending $relative
         [IO.File]::Copy((Join-Path $PWD.Path $relative), $destination, $true)
+        $hashes[$relative] = (Get-FileHash -LiteralPath $destination).Hash
+    }
+    [void] [IO.Directory]::CreateDirectory((Join-Path $pending 'Updater'))
+    foreach ($extension in 'exe', 'dll', 'deps.json', 'runtimeconfig.json') {
+        $file = "GameHelper.Updater.$extension"
+        $relative = "Updater/$file"
+        $destination = Join-Path $pending $relative
+        [IO.File]::Copy((Join-Path $PWD.Path "dev/GitHubUpdater/bin/$Configuration/net10.0/win-x64/$file"), $destination, $false)
         $hashes[$relative] = (Get-FileHash -LiteralPath $destination).Hash
     }
     $manifest = [ordered] @{
         schema = 1
         product = 'GameHelper2 DevEd'
-        releaseVersion = '0.1.0'
+        releaseVersion = '0.1.2'
         buildId = $id
         configuration = $Configuration
+        savesProfileOnClose = $true
+        autoBuildGameInput = $false
         created = [DateTimeOffset]::Now.ToString('o')
         commit = (Invoke-Checked git @('rev-parse', 'HEAD'))
         trackedChanges = [bool](Invoke-Checked git @('status', '--porcelain', '--untracked-files=normal'))

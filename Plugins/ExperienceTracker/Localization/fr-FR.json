@@ -1,0 +1,4 @@
+{
+  "plugin.description": "Afficher le niveau et la progression sur la barre d’expérience.",
+  "xp": "Niv. {0} · {1}"
+}

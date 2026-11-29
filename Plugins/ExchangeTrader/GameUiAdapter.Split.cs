@@ -1,3 +1,4 @@
+using GameHelper.Plugin;
 using System.Numerics;
 using GameHelper;
 using GameHelper.RemoteEnums;
@@ -139,7 +140,7 @@ internal sealed partial class GameUiAdapter
         cell = Vector2.Zero;
         var grid = At(Core.States.InGameStateObject.GameUi.RightPanel.Address, 5, 36);
         if (!Rect(grid, out position, out var size) ||
-            !Core.Process.Handle.TryReadMemory<StashGridInventory>(grid, out var link) ||
+            !Core.Process.Handle.TryReadMemory<StashInventoryReader.StashGridInventory>(grid, out var link) ||
             !InventoryTable().Any(row => row.InventoryId == (int)InventoryName.MainInventory1 &&
                 row.InventoryPtr0 == link.Inventory && row.InventoryPtr1 == link.Owner))
             return false;

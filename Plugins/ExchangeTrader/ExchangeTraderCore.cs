@@ -8,7 +8,7 @@ using ImGuiNET;
 
 namespace ExchangeTrader;
 
-public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, IPluginSmokeProbe
+public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, IPluginSmokeProbe, IGameInputActivity
 {
     private readonly FrameContext frame = new();
     private readonly SaleControls controls = new();
@@ -20,8 +20,9 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
     private Vector2 stopMin, stopMax;
     private FileInfo SettingsFile => new(Path.Combine(DllDirectory, "config", "settings.json"));
     private bool IsRunning => controls.Active;
+    bool IGameInputActivity.IsGameInputActive => starting || IsRunning;
 
-    public override string GetDescription() => "Однократная торговая сессия Currency Exchange.";
+    public override string GetDescription() => PluginText.T("plugin.description", "Run one Currency Exchange trading session.");
 
     public override void OnEnable(bool isGameOpened)
     {
@@ -88,7 +89,7 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
             {
                 DrawButtons(stash != IntPtr.Zero, overlay: true);
                 DrawStatus();
-                if (ImGui.CollapsingHeader("Настройки"))
+                if (ImGui.CollapsingHeader(PluginText.Title("settings", "Settings", "Настройки")))
                     DrawConfiguration(stash, showButtons: false);
             }
             ImGui.End();
@@ -111,7 +112,7 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
                 ImGui.PushStyleVar(ImGuiStyleVar.DisabledAlpha, 1f);
             }
             ImGui.BeginDisabled(highlight);
-            if (ImGui.Button("Продать всё")) Start(stashOpen);
+            if (ImGui.Button(PluginText.Title("sell", "Sell all", "Продать всё"))) Start(stashOpen);
             ImGui.EndDisabled();
             if (highlight)
             {
@@ -122,7 +123,7 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
         }
         if (stop)
         {
-            if (ImGui.Button("Stop")) cancellation?.Cancel();
+            if (ImGui.Button(PluginText.Title("stop", "Stop", "Stop"))) cancellation?.Cancel();
             if (overlay)
             {
                 stopMin = ImGui.GetItemRectMin();
@@ -134,17 +135,19 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
 
     private void DrawStatus()
     {
-        ImGui.TextUnformatted($"Состояние · {status.Phase}");
-        ImGui.TextWrapped(status.Detail);
+        ImGui.TextUnformatted(PluginText.F("status", "Status · {0}", PluginText.T(status.Phase.ToString(), status.Phase.ToString())));
+        ImGui.TextWrapped(PluginText.T(status.Detail, status.Detail));
         if (status.TabsTotal > 0)
-            ImGui.ProgressBar((float)status.TabsRead / status.TabsTotal, new Vector2(-1, 0), $"Вкладки {status.TabsRead}/{status.TabsTotal}");
-        ImGui.TextWrapped($"Найдено {status.Products} · Ордера {status.Placed} · Пропущено {status.Skipped}");
-        if (status.Queued > 0) ImGui.TextUnformatted($"Осталось в очереди {status.Remaining}/{status.Queued}");
-        ImGui.TextWrapped($"Получено ордеров {status.Collected} · Перенесено стеков {status.Deposited}");
-        if (messages.Count > 0 && ImGui.CollapsingHeader("Причины пропуска и ход сессии"))
+            ImGui.ProgressBar((float)status.TabsRead / status.TabsTotal, new Vector2(-1, 0), PluginText.F("tabs", "Tabs {0}/{1}", status.TabsRead, status.TabsTotal));
+        ImGui.TextWrapped(PluginText.F("orders", "Found {0} · Orders {1} · Skipped {2}", status.Products, status.Placed, status.Skipped));
+        if (status.GoldSpent > 0 || status.LeftListed > 0)
+            ImGui.TextWrapped(PluginText.F("fees_paid", "Confirmed gold fees {0} · Left listed {1}", status.GoldSpent, status.LeftListed));
+        if (status.Queued > 0) ImGui.TextUnformatted(PluginText.F("queue", "Queue remaining {0}/{1}", status.Remaining, status.Queued));
+        ImGui.TextWrapped(PluginText.F("collected", "Orders collected {0} · Stacks deposited {1}", status.Collected, status.Deposited));
+        if (messages.Count > 0 && ImGui.CollapsingHeader(PluginText.Title("report", "Session activity and skipped items", "Причины пропуска и ход сессии")))
         {
             if (ImGui.BeginChild("trade-report", new Vector2(-1, 120)))
-                foreach (string message in messages) ImGui.TextWrapped(message);
+                foreach (string message in messages) ImGui.TextWrapped(PluginText.T(message, message));
             ImGui.EndChild();
         }
     }
@@ -209,6 +212,7 @@ public sealed partial class ExchangeTraderCore : PCore<ExchangeTraderSettings>, 
     {
         phase = status.Phase.ToString(), status.Detail, status.TabsRead, status.TabsTotal,
         status.Products, status.Placed, status.Skipped, status.Collected, status.Deposited, status.Queued, status.Remaining,
+        status.GoldSpent, status.LeftListed,
         saleVisible = controls.State(VisibleStash() != IntPtr.Zero).ShowSale,
         saleHighlighted = controls.State(VisibleStash() != IntPtr.Zero).Highlight,
         stopVisible = controls.Active,

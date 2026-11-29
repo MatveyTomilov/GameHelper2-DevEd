@@ -81,13 +81,14 @@ internal sealed partial class GameUiAdapter
         return new(used, capacity, ++orderGeneration, orders);
     }
 
-    public async Task<bool> CancelOnce(OwnOrder order, CancellationToken token)
+    public async Task<bool> CancelOnce(OwnOrder order, Draft replacement, CancellationToken token)
     {
         ValidateSession(token);
         if (order is not { Active: true, RemainingGoods: > 0 } ||
             CloseOrderDialog() != null || ReadCursorStack() != null)
             throw new TradeBlockedException("Биржа не готова к снятию неактивного лота.");
 
+        if (!StillPriced(RequireExchange(), requirePlaceButton: true)) return false;
         var confirmation = await OpenOrderConfirmation(order, token);
         if (confirmation == null) return false;
         var (panel, dialog) = confirmation.Value;
@@ -99,7 +100,8 @@ internal sealed partial class GameUiAdapter
         if (CloseOrderDialog() != dialog || !Rect(dialog.Confirm, out var currentPosition, out var currentSize) ||
             !GameInput.CursorOver(currentPosition, currentPosition + currentSize))
             throw new TradeBlockedException("Диалог снятия изменился до подтверждения.");
-        if (ReadOrderSnapshot(panel)?.Orders.SingleOrDefault(entry => entry.Id == order.Id) != order)
+        if (ReadOrderSnapshot(panel)?.Orders.SingleOrDefault(entry => entry.Id == order.Id) != order ||
+            !StillPriced(panel, requirePlaceButton: false))
         {
             if (!Rect(dialog.Dismiss, out var dismissPosition, out var dismissSize))
                 throw new TradeBlockedException("Не подтверждена кнопка закрытия диалога снятия.");
@@ -115,6 +117,14 @@ internal sealed partial class GameUiAdapter
             entry.Requested == order.Requested && entry.RemainingGoods <= order.RemainingGoods) is { HasReceipt: true } watched ? watched : null,
             "Снятие ордера не подтверждено. Повторного нажатия не было.", token, 4500);
         return true;
+
+        bool StillPriced(IntPtr currentPanel, bool requirePlaceButton)
+        {
+            if (preparedDraft != replacement || replacement.Order.Pair != order.Pair ||
+                replacement.Order.Have != order.RemainingGoods) return false;
+            try { return InspectDraft(currentPanel, replacement.Order, requirePlaceButton) == replacement; }
+            catch (MarketUnavailableException) { return false; }
+        }
     }
 
     private async Task<(IntPtr Panel, OrderDialog Dialog)?> OpenOrderConfirmation(OwnOrder order, CancellationToken token)

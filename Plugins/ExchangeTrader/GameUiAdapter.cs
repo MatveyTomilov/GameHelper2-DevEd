@@ -50,7 +50,7 @@ internal sealed partial class GameUiAdapter(IReadOnlySet<string>? excludedTabs =
             throw new TradeBlockedException("Игровой процесс, персонаж или область изменились.");
         if (Core.GHSettings.EnableControllerMode || !Core.States.InGameStateObject.CurrentWorldInstance.AreaDetails.IsHideout)
             throw new TradeBlockedException("Нужно находиться в убежище в режиме мыши и клавиатуры.");
-        if (Core.GHSettings.AutomateNpcQuests || PManager.Plugins.Any(plugin => plugin.Metadata.Enable &&
+        if (PManager.Plugins.Any(plugin => plugin.Metadata.Enable &&
             plugin.Name is "AutoHotKeyTrigger" or "PickupHelper"))
             throw new TradeBlockedException("Другая игровая автоматизация активна в этом профиле.");
     }

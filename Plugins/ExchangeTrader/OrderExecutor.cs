@@ -4,15 +4,21 @@ internal sealed class OrderExecutor(IExchangeGame game)
 {
     internal async Task<PreparedOrder> Prepare(PricedLot priced, CancellationToken token)
     {
-        var (sale, market, valuationExpires) = priced;
         var before = await game.ReadOrders(token);
         if (!before.HasSpace) throw new TradeBlockedException("Слоты ордеров заняты.");
+        var draft = await ReadDraft(priced, token);
+        return new(draft, before.Orders.Select(order => order.Id).ToHashSet());
+    }
+
+    internal async Task<Draft> ReadDraft(PricedLot priced, CancellationToken token)
+    {
+        var (sale, market, valuationExpires) = priced;
         var draft = await game.Prepare(sale, token);
         if (draft.Order != sale || draft.GoldCost <= 0 || game.Now - market.Seller.ReceivedAt > PricingEngine.MaximumQuoteAge ||
             valuationExpires is { } deadline && game.Now > deadline)
             throw new MarketUnavailableException("Черновик не подтверждён или котировка устарела при заполнении.");
 
-        return new(draft, before.Orders.Select(order => order.Id).ToHashSet());
+        return draft;
     }
 
     internal async Task<OwnOrder> Place(PreparedOrder prepared, CancellationToken token)

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using GameHelper;
 using GameHelper.Plugin;
 using GameHelper.RemoteObjects.Components;
@@ -6,20 +5,21 @@ using GameHelper.RemoteObjects.States.InGameStateObjects;
 using GameOffsets.Natives;
 using GameOffsets.Objects.States.InGameState;
 using static ExchangeTrader.ExchangeUi;
+using StashTabDescriptor = GameHelper.Plugin.StashInventoryReader.StashTabDescriptor;
 
 namespace ExchangeTrader;
 
 internal sealed partial class GameUiAdapter
 {
-    private const int TabDescriptorsOffset = 0x340;
-    private const int TabDescriptorSize = 0x90;
+    private const int TabDescriptorsOffset = StashInventoryReader.TabDescriptorsOffset;
+    private const int TabDescriptorSize = StashInventoryReader.TabDescriptorSize;
     private readonly HashSet<IntPtr> confirmedStashInventories = [];
     private readonly Dictionary<StashTab, IntPtr> protectedInventories = [];
     private readonly Dictionary<IntPtr, StockStack> stackCache = new();
 
-    private static IntPtr StashController(IntPtr panel) => At(panel, 2, 0, 0, 0, 1);
-    private static IntPtr StashList(IntPtr panel) => At(StashController(panel), 4, 2);
-    private static IntPtr StashViews(IntPtr panel) => At(StashController(panel), 1);
+    private static IntPtr StashController(IntPtr panel) => StashInventoryReader.StashController(panel);
+    private static IntPtr StashList(IntPtr panel) => StashInventoryReader.StashList(panel);
+    private static IntPtr StashViews(IntPtr panel) => StashInventoryReader.StashViews(panel);
 
     public async Task<IReadOnlyList<StashTab>> ReadStashTabs(CancellationToken token)
     {
@@ -32,33 +32,9 @@ internal sealed partial class GameUiAdapter
         return await Until(() => TryReadTabList(panel), "Не подтверждены дескрипторы вкладок сундука.", token);
     }
 
-    internal static StashTab[]? TryReadTabList(IntPtr panel)
-    {
-        if (panel == IntPtr.Zero) return null;
-        var controller = StashController(panel);
-        var rows = Children(StashList(panel));
-        var views = Children(StashViews(panel));
-        var reader = Core.Process.Handle;
-        if (rows.Length == 0 || rows.Length != views.Length ||
-            !reader.TryReadMemory<StdVector>(controller + TabDescriptorsOffset, out var vector) ||
-            vector.Last.ToInt64() - vector.First.ToInt64() != (long)rows.Length * TabDescriptorSize ||
-            vector.End.ToInt64() < vector.Last.ToInt64())
-            return null;
-        var descriptors = reader.ReadStdVector<StashTabDescriptor>(vector);
-        if (descriptors.Length != rows.Length) return null;
-        var tabs = new List<StashTab>();
-        for (int index = 0; index < descriptors.Length; index++)
-        {
-            var entry = descriptors[index];
-            string name = reader.ReadStdWString(entry.Name);
-            if (entry.View != views[index] || name != Text(At(rows[index], 0, 1)) || !TryNode(rows[index], out var row))
-                return null;
-            if (!GameOffsets.Objects.UiElement.UiElementBaseFuncs.IsVisibleChecker(row.Flags) || name.Length == 0 ||
-                name.EndsWith("(Unavailable)", StringComparison.OrdinalIgnoreCase)) continue;
-            tabs.Add(new(index + 1, name, StashTabIdentity.Create(name, entry.Color), entry.Color));
-        }
-        return tabs.ToArray();
-    }
+    internal static StashTab[]? TryReadTabList(IntPtr panel) =>
+        StashInventoryReader.ReadTabs(panel)?.Select(tab =>
+            new StashTab(tab.Index, tab.Name, StashTabIdentity.Create(tab.Name, tab.Color), tab.Color)).ToArray();
 
     internal static IReadOnlyList<TradeProduct> ReadVisibleStashProducts(IntPtr panel)
     {
@@ -88,8 +64,7 @@ internal sealed partial class GameUiAdapter
         await Until(() => RequireStash() == panel && Visible(view) && Children(view).Length > 0 &&
             Children(At(view, 0)).Length > 0 ? new object() : null, $"Вкладка {tab.Name} не загрузилась.", token);
         var grid = At(view, 0, 0);
-        if (TryNode(grid, out var node) && (node.Flags & 0x00f00000) == 0x00400000 &&
-            node.UnscaledSize.X > 600 && node.UnscaledSize.X == node.UnscaledSize.Y)
+        if (StashInventoryReader.IsNormalGrid(grid))
         {
             var loaded = await Until(() =>
             {
@@ -106,15 +81,9 @@ internal sealed partial class GameUiAdapter
 
     private GridStock? ReadStashGrid(IntPtr grid)
     {
-        if (!Core.Process.Handle.TryReadMemory<StashGridInventory>(grid, out var link) || link.Inventory == IntPtr.Zero ||
-            link.Owner != link.Inventory - 0x10) return null;
-        var rows = InventoryTable().Where(row => row.InventoryId >= 128 && row.InventoryPtr0 == link.Inventory &&
-            row.InventoryPtr1 == link.Owner).ToArray();
-        if (rows.Length != 1 || !Inventory.TryReadSlots(link.Inventory, out var header, out var slots) ||
-            header.ServerRequestCounter <= 0 || header.TotalBoxes.X is not (12 or 24) || header.TotalBoxes.Y != header.TotalBoxes.X)
-            return null;
-        confirmedStashInventories.Add(link.Inventory);
-        return new(link.Inventory, ReadStacks(slots.Select(slot => slot.Item)));
+        if (!StashInventoryReader.ReadGrid(grid, InventoryTable(), out var inventory, out var slots)) return null;
+        confirmedStashInventories.Add(inventory);
+        return new(inventory, ReadStacks(slots.Select(slot => slot.Item)));
     }
 
     private void ValidateProtectedStock(TradeProduct product)
@@ -225,20 +194,8 @@ internal sealed partial class GameUiAdapter
 
     private static SlotWitness ReadVisibleSlots(IntPtr view)
     {
-        var reader = Core.Process.Handle;
-        int tiles = 0;
-        var items = new Dictionary<IntPtr, IntPtr>();
-        foreach (var address in Walk(view, 12, 8500))
-        {
-            if (!TryNode(address, out var node) || node.UnscaledSize.X is < 15 or > 460 || node.UnscaledSize.Y is < 15 or > 460)
-                continue;
-            bool isTile = (node.Flags & 0x00f00000) == 0x00400000;
-            if (isTile) tiles++;
-            if (!reader.TryReadMemory<IntPtr>(address + ItemOffset, out var item) || item == IntPtr.Zero || items.ContainsKey(item) ||
-                !PluginUiElementReflection.TryValidateItemAddress(item, out _, out _)) continue;
-            items.Add(item, address);
-            if (!isTile) tiles++;
-        }
+        var items = StashInventoryReader.VisibleItemElements(view, out int tiles) ??
+            throw new TradeBlockedException("Дерево игровой панели изменилось или превысило лимит чтения.");
         return new(tiles, items);
     }
 
@@ -339,19 +296,4 @@ internal sealed partial class GameUiAdapter
 
     private sealed record SlotWitness(int Tiles, Dictionary<IntPtr, IntPtr> Items);
     private sealed record GridStock(IntPtr Inventory, IReadOnlyList<StockStack> Stacks);
-
-    [StructLayout(LayoutKind.Explicit, Size = TabDescriptorSize)]
-    private struct StashTabDescriptor
-    {
-        [FieldOffset(0x00)] internal StdWString Name;
-        [FieldOffset(0x20)] internal uint Color;
-        [FieldOffset(0x80)] internal IntPtr View;
-    }
-
-    [StructLayout(LayoutKind.Explicit)]
-    private struct StashGridInventory
-    {
-        [FieldOffset(0x6f8)] internal IntPtr Inventory;
-        [FieldOffset(0x700)] internal IntPtr Owner;
-    }
 }

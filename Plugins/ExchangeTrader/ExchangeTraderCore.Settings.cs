@@ -25,46 +25,51 @@ public sealed partial class ExchangeTraderCore
 
     private void DrawConfiguration(IntPtr stash, bool showButtons = true)
     {
-        bool general = ImGui.CollapsingHeader("Общие##General", ImGuiTreeNodeFlags.DefaultOpen);
+        bool general = ImGui.CollapsingHeader(PluginText.Title("general", "General", "Общие##General"), ImGuiTreeNodeFlags.DefaultOpen);
         bool changed = false;
         if (general && showButtons) DrawButtons(stash != IntPtr.Zero);
         ImGui.BeginDisabled(IsRunning);
         if (general)
         {
             int settlement = (int)Settings.Settlement;
-            if (ImGui.Combo("Валюта получения", ref settlement, "Exalted Orb\0Divine Orb\0Auto (Exalted / Divine)\0"))
+            if (ImGui.Combo(PluginText.Title("settlement", "Payout currency", "Валюта получения"), ref settlement, "Exalted Orb\0Divine Orb\0Auto (Exalted / Divine)\0"))
             {
                 Settings.Settlement = (SettlementMode)settlement;
                 changed = true;
             }
-            ImGui.DragFloat("Демпинг, %", ref Settings.UndercutPercent, 0.05f, 0, 50, "%.2f");
+            ImGui.DragFloat(PluginText.Title("undercut", "Undercut (%)", "Демпинг, %"), ref Settings.UndercutPercent, 0.05f, 0, 50, "%.2f");
             changed |= ImGui.IsItemDeactivatedAfterEdit();
-            changed |= ImGui.Checkbox("Учитывать минимальную стоимость стака", ref Settings.UseMinimumStackValue);
+            ImGui.InputInt(PluginText.Title("gold_budget", "Gold budget per session", "Бюджет золота за сессию"), ref Settings.SessionGoldBudget);
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+            ImGui.InputInt(PluginText.Title("max_relists", "Relists per item per session", "Перевыставлений на товар за сессию"), ref Settings.MaxRelistsPerProduct);
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+            changed |= ImGui.Checkbox(PluginText.Title("relist_returns", "Resell previously cancelled returns", "Продавать возвраты ранее отменённых ордеров"), ref Settings.RelistPreviousReturns);
+            changed |= ImGui.Checkbox(PluginText.Title("use_min", "Apply minimum stack value", "Учитывать минимальную стоимость стака"), ref Settings.UseMinimumStackValue);
             if (Settings.UseMinimumStackValue)
             {
                 double amount = (double)Settings.MinimumStackSaleValue;
-                if (ImGui.InputDouble("Минимум за лот", ref amount, 0, 0, "%.6f") && double.IsFinite(amount) && amount >= 0 && amount <= 1e20)
+                if (ImGui.InputDouble(PluginText.Title("minimum", "Minimum per lot", "Минимум за лот"), ref amount, 0, 0, "%.6f") && double.IsFinite(amount) && amount >= 0 && amount <= 1e20)
                     Settings.MinimumStackSaleValue = (decimal)amount;
                 changed |= ImGui.IsItemDeactivatedAfterEdit();
                 int threshold = (int)Settings.ThresholdCurrency;
-                if (ImGui.Combo("Валюта порога", ref threshold, "Exalted Orb\0Divine Orb\0"))
+                if (ImGui.Combo(PluginText.Title("threshold", "Threshold currency", "Валюта порога"), ref threshold, "Exalted Orb\0Divine Orb\0"))
                 {
                     Settings.ThresholdCurrency = (SettlementCurrency)threshold;
                     changed = true;
                 }
             }
-            if (ImGui.TreeNode("Резервы"))
+            if (ImGui.TreeNode(PluginText.Title("reserves", "Reserves", "Резервы")))
             {
                 ImGui.InputTextMultiline("##reserves", ref Settings.Reserves, 24000, new Vector2(-1, 58));
                 changed |= ImGui.IsItemDeactivatedAfterEdit();
-                ImGui.TextWrapped("Имя или metadata = количество, одна запись на строку.");
+                ImGui.TextWrapped(PluginText.T("reserve_hint", "Name or metadata = quantity, one entry per line."));
                 ImGui.TreePop();
             }
         }
 
-        bool showItems = ImGui.CollapsingHeader("Исключённые предметы##ExcludedItems");
+        bool showItems = ImGui.CollapsingHeader(PluginText.Title("excluded", "Excluded items", "Исключённые предметы##ExcludedItems"));
         if (showItems) changed |= DrawItemExclusions(stash);
-        if (ImGui.CollapsingHeader($"Исключённые вкладки ({Settings.ExcludedStashTabs.Count})###ExcludedStashTabs"))
+        if (ImGui.CollapsingHeader(PluginText.F("excluded_tabs", "Excluded tabs ({0})", Settings.ExcludedStashTabs.Count) + "###ExcludedStashTabs"))
             changed |= DrawTabExclusions(stash);
         ImGui.EndDisabled();
         if (changed) SaveSettings();
@@ -82,10 +87,10 @@ public sealed partial class ExchangeTraderCore
     {
         RefreshStashSettings(stash, readItems: true);
         bool changed = false;
-        ImGui.InputTextWithHint("##item-filter", "Название или metadata", ref itemSearch, 160);
+        ImGui.InputTextWithHint("##item-filter", PluginText.T("search", "Name or metadata"), ref itemSearch, 160);
         if (discovered.Count == 0)
-            ImGui.TextWrapped("Откройте нужную вкладку сундука, чтобы увидеть предметы.");
-        else if (ImGui.BeginCombo("Добавить предмет", "Выбрать из сундука"))
+            ImGui.TextWrapped(PluginText.T("open_items", "Open a stash tab to see its items."));
+        else if (ImGui.BeginCombo(PluginText.Title("add", "Add item", "Добавить предмет"), PluginText.T("choose", "Choose from stash")))
         {
             foreach (var product in discovered.Values.OrderBy(item => item.Name))
             {
@@ -111,14 +116,14 @@ public sealed partial class ExchangeTraderCore
         }
         foreach (string legacy in Settings.LegacyExclusions.Distinct())
         {
-            if (RemoveRow($"{legacy} · прежняя запись", $"legacy:{legacy}"))
+            if (RemoveRow(PluginText.F("legacy", "{0} · legacy entry", legacy), $"legacy:{legacy}"))
             {
                 Settings.RemoveLegacyExclusion(legacy);
                 changed = true;
             }
         }
         if (Settings.ExcludedItems.Count == 0 && Settings.LegacyExclusions.Length == 0)
-            ImGui.TextDisabled("Список пуст");
+            ImGui.TextDisabled(PluginText.T("empty", "The list is empty"));
         return changed;
     }
 
@@ -126,7 +131,7 @@ public sealed partial class ExchangeTraderCore
     {
         RefreshStashSettings(stash, readItems: false);
         if (listedTabs.Length == 0)
-            ImGui.TextWrapped(stash == IntPtr.Zero ? "Откройте сундук для чтения вкладок." : "Откройте список вкладок в интерфейсе сундука.");
+            ImGui.TextWrapped(stash == IntPtr.Zero ? PluginText.T("open_stash", "Open the stash to read its tabs.") : PluginText.T("open_tabs", "Open the tab list in the stash."));
         bool changed = false;
         foreach (var group in listedTabs.GroupBy(tab => tab.Id))
         {
@@ -134,7 +139,7 @@ public sealed partial class ExchangeTraderCore
             bool excluded = Settings.ExcludedStashTabs.ContainsKey(tab.Id);
             if (group.Count() > 1 && !excluded)
             {
-                ImGui.TextDisabled($"{tab.Name} · совпадают имя и цвет");
+                ImGui.TextDisabled(PluginText.F("duplicate", "{0} · duplicate name and color", tab.Name));
                 continue;
             }
             ImGui.PushID(tab.Id);
@@ -150,11 +155,11 @@ public sealed partial class ExchangeTraderCore
             changed = true;
         }
         if (listedTabs.GroupBy(tab => tab.Id).Any(group => group.Count() > 1))
-            ImGui.TextWrapped("Для выбора вкладки с совпадающими именем и цветом измените её имя или цвет.");
+            ImGui.TextWrapped(PluginText.T("duplicate_hint", "Change the name or color to distinguish duplicate tabs."));
         if (stash != IntPtr.Zero || listedTabs.Length > 0)
             foreach (var entry in Settings.ExcludedStashTabs.Where(e => listedTabs.All(tab => tab.Id != e.Key)).ToArray())
             {
-                if (RemoveRow($"{entry.Value} · не опознана", $"missing:{entry.Key}"))
+                if (RemoveRow(PluginText.F("missing", "{0} · not recognized", entry.Value), $"missing:{entry.Key}"))
                 {
                     Settings.ExcludedStashTabs.Remove(entry.Key);
                     changed = true;
@@ -166,10 +171,10 @@ public sealed partial class ExchangeTraderCore
         return changed;
     }
 
-    private static bool RemoveRow(string label, string id)
+    private bool RemoveRow(string label, string id)
     {
         ImGui.PushID(id);
-        bool removed = ImGui.SmallButton("Удалить");
+        bool removed = ImGui.SmallButton(PluginText.Title("remove", "Remove", "Удалить"));
         ImGui.SameLine();
         ImGui.TextWrapped(label);
         ImGui.PopID();

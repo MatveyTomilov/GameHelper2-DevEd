@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Plugins/AutoBuild/BuildFile.cs" Link="BuildFile.cs" />
+    <Compile Include="../../Plugins/AutoBuild/BuildQueue.cs" Link="BuildQueue.cs" />
+    <Compile Include="../../Plugins/AutoBuild/PobImport.cs" Link="PobImport.cs" />
+    <Compile Include="../../Plugins/AutoBuild/PobQueue.cs" Link="PobQueue.cs" />
+    <Compile Include="../../Plugins/AutoBuild/GemCatalog.cs" Link="GemCatalog.cs" />
+    <Compile Include="../../Plugins/AutoBuild/GemPlanner.cs" Link="GemPlanner.cs" />
+    <Compile Include="../../Plugins/AutoBuild/GemLinks.cs" Link="GemLinks.cs" />
+    <Compile Include="../../Plugins/AutoBuild/BuildAnalyzer.cs" Link="BuildAnalyzer.cs" />
+  </ItemGroup>
+</Project>
