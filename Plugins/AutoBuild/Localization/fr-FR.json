@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "Gemme disponible",
+  "gem_links_missing": "Gemme introuvable",
+  "gem_links_other_tier": "Un autre rang est disponible",
+  "gem_links_unknown": "Disponibilité inconnue",
   "gem_links_window": "Liens de gemmes",
   "gem_links_copy": "Cliquez sur une gemme pour copier son nom.",
   "gem_links_copied": "{0} copié",

@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "已有此宝石",
+  "gem_links_missing": "未找到此宝石",
+  "gem_links_other_tier": "已有其他阶级",
+  "gem_links_unknown": "无法确认是否拥有",
   "gem_links_window": "宝石连法",
   "gem_links_copy": "点击宝石即可复制名称。",
   "gem_links_copied": "已复制 {0}",

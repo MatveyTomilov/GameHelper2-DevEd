@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "Gem available",
+  "gem_links_missing": "Gem not found",
+  "gem_links_other_tier": "Another tier is available",
+  "gem_links_unknown": "Availability unknown",
   "gem_links_window": "Gem links",
   "gem_links_copy": "Click a gem to copy its name.",
   "gem_links_copied": "Copied {0}",

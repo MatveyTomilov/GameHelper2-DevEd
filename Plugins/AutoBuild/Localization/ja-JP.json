@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "ジェムを所持",
+  "gem_links_missing": "ジェムが見つかりません",
+  "gem_links_other_tier": "別のティアを所持",
+  "gem_links_unknown": "所持状況は不明",
   "gem_links_window": "ジェムのリンク",
   "gem_links_copy": "ジェムをクリックすると名前をコピーできます。",
   "gem_links_copied": "「{0}」をコピーしました",

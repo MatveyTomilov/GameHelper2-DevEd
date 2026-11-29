@@ -53,6 +53,30 @@ internal static class GemLinksChecks
             ReferenceEquals(shared.Stages[0].GemLinks, shared.Stages[1].GemLinks),
             "multiple passive trees with one skill set share one set of gem links");
 
+        var mark = Stock("active", GemKind.Skill, main.Gems[0].ItemId, "Mark 2");
+        var rapid = Stock("wanted", GemKind.Support, main.Gems[1].ItemId, "Rapid Casting II");
+        var lower = Stock("lower", GemKind.Support, "rapid-i", "Rapid Casting I");
+        var higher = Stock("higher", GemKind.Support, "rapid-iii", "Rapid Casting 3");
+        GemLinkAvailability[][] Availability(params GemStock[] stock) =>
+            GemLinks.Availability(build.Stages[0].GemLinks, stock, playerStockRead: true);
+        check(Availability(mark, rapid, lower)[0] is [GemLinkAvailability.Owned, GemLinkAvailability.Owned],
+            "exact support tier takes precedence over any other tiers");
+        check(Availability(mark, lower)[0] is [GemLinkAvailability.Owned, GemLinkAvailability.OtherTier] &&
+            Availability(mark, higher)[0][1] == GemLinkAvailability.OtherTier,
+            "a different Roman or numeric support tier shows both markers, independently of uncut crafting tier");
+        check(Availability(mark, Stock("blank", GemKind.Support, null, "Uncut Support Gem"), higher with { Name = "Other Support III" })[0][1]
+            == GemLinkAvailability.Missing, "a blank or another support leaves a cross");
+        check(Availability(rapid with { Confidence = StockConfidence.LastKnown })[0][1] == GemLinkAvailability.Missing &&
+            GemLinks.Availability([main], [], playerStockRead: false)[0].All(status => status == GemLinkAvailability.Unknown),
+            "stale stock cannot show a tick and an incomplete inventory does not prove absence");
+        check(Availability()[1][0] == GemLinkAvailability.Unknown,
+            "an item-granted skill is not checked as a physical gem");
+        check(GemLinks.Availability([main, main], [rapid, rapid], playerStockRead: true) is
+            [[_, GemLinkAvailability.Owned], [_, GemLinkAvailability.Missing]], "one physical gem covers one active link per stage");
+
+        static GemStock Stock(string identity, GemKind kind, string? id, string name) =>
+            new(identity, kind, id, name, 5, 1, GemLocation.Inventory, "Backpack", StockConfidence.Confirmed);
+
         PobBuild Parse(string xml)
         {
             using var encoded = new MemoryStream();

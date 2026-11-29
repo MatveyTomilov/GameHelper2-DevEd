@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "Камень есть",
+  "gem_links_missing": "Камень не найден",
+  "gem_links_other_tier": "Есть камень другого тира",
+  "gem_links_unknown": "Наличие не подтверждено",
   "gem_links_window": "Связки камней",
   "gem_links_copy": "Нажми на камень, чтобы скопировать его название.",
   "gem_links_copied": "Скопировано «{0}»",

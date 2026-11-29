@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "已有此寶石",
+  "gem_links_missing": "未找到此寶石",
+  "gem_links_other_tier": "已有其他階級",
+  "gem_links_unknown": "無法確認是否擁有",
   "gem_links_window": "寶石串法",
   "gem_links_copy": "點選寶石即可複製名稱。",
   "gem_links_copied": "已複製 {0}",

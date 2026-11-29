@@ -1,4 +1,8 @@
 {
+  "gem_links_owned": "มีเจมนี้",
+  "gem_links_missing": "ไม่พบเจมนี้",
+  "gem_links_other_tier": "มีเจมเทียร์อื่น",
+  "gem_links_unknown": "ยังตรวจสอบไม่ได้",
   "gem_links_window": "ชุดการเชื่อมโยงหินสกิล",
   "gem_links_copy": "คลิกหินสกิลเพื่อคัดลอกชื่อ",
   "gem_links_copied": "คัดลอก {0} แล้ว",

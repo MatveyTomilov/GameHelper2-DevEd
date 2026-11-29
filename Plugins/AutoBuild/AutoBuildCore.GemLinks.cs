@@ -1,6 +1,7 @@
 using System.Numerics;
 using GameHelper;
 using GameHelper.RemoteEnums;
+using GameHelper.Utils;
 using ImGuiNET;
 
 namespace AutoBuild;
@@ -10,6 +11,8 @@ public sealed partial class AutoBuildCore
     private PobBuild? linksBuild;
     private PobStage? linksCurrentStage;
     private PobStage[] linksStages = [];
+    private GameObservation? linksStockObservation;
+    private readonly Dictionary<GemLinkGroup[], GemLinkAvailability[][]> linksAvailability = new();
     private string? copiedGemName;
     private long copiedGemUntil;
 
@@ -30,6 +33,7 @@ public sealed partial class AutoBuildCore
         {
             linksBuild = main;
             linksCurrentStage = current;
+            linksAvailability.Clear();
             // A single skill set can be shared by many passive tree snapshots.
             linksStages = main == null || current == null ? [] : main.Stages.OrderByDescending(stage => ReferenceEquals(stage, current))
                 .Where(stage => stage.GemLinks.Length > 0).DistinctBy(stage => stage.GemLinks).ToArray();
@@ -80,6 +84,15 @@ public sealed partial class AutoBuildCore
 
     private void DrawLinkGroups(GemLinkGroup[] groups)
     {
+        if (!ReferenceEquals(linksStockObservation, game))
+        {
+            linksStockObservation = game;
+            linksAvailability.Clear();
+        }
+        if (!linksAvailability.TryGetValue(groups, out var availability))
+            linksAvailability[groups] = availability = GemLinks.Availability(groups, game?.Stock ?? [],
+                game is { InventoryConfirmed: true, EquipmentRead: true });
+
         for (int groupIndex = 0; groupIndex < groups.Length; groupIndex++)
         {
             var group = groups[groupIndex];
@@ -87,10 +100,11 @@ public sealed partial class AutoBuildCore
             ImGui.Separator();
             if (group.Title.Length > 0 && !group.Gems.Any(gem => !gem.IsSupport && gem.CopyName == group.Title))
                 ImGui.TextUnformatted(group.Title);
-            if (ImGui.BeginTable("gems", 2, ImGuiTableFlags.SizingStretchProp))
+            if (ImGui.BeginTable("gems", 3, ImGuiTableFlags.SizingStretchProp))
             {
                 ImGui.TableSetupColumn("##name", ImGuiTableColumnFlags.WidthStretch);
                 ImGui.TableSetupColumn("##tier", ImGuiTableColumnFlags.WidthFixed, 2.5f * ImGui.GetFontSize());
+                ImGui.TableSetupColumn("##availability", ImGuiTableColumnFlags.WidthFixed, 2.1f * ImGui.GetFontSize());
                 for (int i = 0; i < group.Gems.Length; i++)
                 {
                     var gem = group.Gems[i];
@@ -106,15 +120,55 @@ public sealed partial class AutoBuildCore
                         copiedGemName = gem.CopyName;
                         copiedGemUntil = Environment.TickCount64 + 1800;
                     }
+                    var status = availability[groupIndex][i];
+                    if (ImGui.IsItemHovered(ImGuiHoveredFlags.DelayNormal))
+                        ImGui.SetTooltip(status switch
+                        {
+                            GemLinkAvailability.Owned => PluginText.T("gem_links_owned", "Gem available"),
+                            GemLinkAvailability.Missing => PluginText.T("gem_links_missing", "Gem not found"),
+                            GemLinkAvailability.OtherTier => PluginText.T("gem_links_other_tier", "Another tier is available"),
+                            _ => PluginText.T("gem_links_unknown", "Availability unknown"),
+                        });
                     if (gem.IsSupport) ImGui.Unindent(ImGui.GetFontSize());
                     ImGui.TableNextColumn();
                     if (gem.Tier != null) ImGui.TextDisabled(gem.Tier);
                     if (muted) ImGui.PopStyleColor();
+                    ImGui.TableNextColumn();
+                    DrawLinkAvailability(status);
                     ImGui.PopID();
                 }
                 ImGui.EndTable();
             }
             ImGui.PopID();
+        }
+    }
+
+    private static void DrawLinkAvailability(GemLinkAvailability status)
+    {
+        float size = ImGui.GetTextLineHeight();
+        float stroke = Math.Max(1.5f, size * 0.12f);
+        var center = ImGui.GetCursorScreenPos() + new Vector2(size * 0.45f, size * 0.5f);
+        ImGui.Dummy(new Vector2(size * 1.9f, size));
+        var draw = ImGui.GetWindowDrawList();
+        if (status is GemLinkAvailability.Owned or GemLinkAvailability.OtherTier)
+        {
+            var green = ImGuiHelper.Color(100, 223, 146, 255);
+            var bend = center + new Vector2(-0.1f, 0.24f) * size;
+            draw.AddLine(center + new Vector2(-0.29f, 0.02f) * size, bend, green, stroke);
+            draw.AddLine(bend, center + new Vector2(0.29f, -0.25f) * size, green, stroke);
+        }
+        if (status is GemLinkAvailability.Missing or GemLinkAvailability.OtherTier)
+        {
+            var red = ImGuiHelper.Color(255, 112, 112, 255);
+            if (status == GemLinkAvailability.OtherTier) center.X += size * 0.95f;
+            float radius = size * 0.22f;
+            draw.AddLine(center - new Vector2(radius), center + new Vector2(radius), red, stroke);
+            draw.AddLine(center + new Vector2(radius, -radius), center + new Vector2(-radius, radius), red, stroke);
+        }
+        if (status == GemLinkAvailability.Unknown)
+        {
+            var delta = new Vector2(size * 0.21f, 0);
+            draw.AddLine(center - delta, center + delta, ImGui.GetColorU32(ImGuiCol.TextDisabled), stroke);
         }
     }
 }
