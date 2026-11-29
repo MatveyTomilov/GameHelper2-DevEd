@@ -118,6 +118,15 @@ internal static class GemPlanner
         return builds.Select((_, index) => CountGems(assigned[index])).ToArray();
     }
 
+    internal static GemCounter[][] CountMissingStageGems(IReadOnlyList<GemNeed[]> stages, IEnumerable<GemStock> stock, bool economy)
+    {
+        var collected = stock.Where(item => !item.IsBlank && item.Confidence == StockConfidence.Confirmed).ToArray();
+        // Stages describe successive setups. A gem can cover several stages, while two
+        // links in the same stage still require separate physical copies.
+        return stages.Select(needs => CountGems(Assign(needs, collected, default, reserveFuture: true, economy))
+            .Where(counter => counter.Available < counter.Required).ToArray()).ToArray();
+    }
+
     private static GemCounter[] CountGems(IEnumerable<GemAssignment> assignments) => assignments
         .GroupBy(assignment => (assignment.Need.Gem.Kind, assignment.Need.Minimum,
             ItemId: assignment.Need.Gem.CanEngrave ? null : assignment.Need.Gem.Id, assignment.Need.Gem.Runic))

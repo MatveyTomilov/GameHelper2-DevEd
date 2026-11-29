@@ -438,7 +438,7 @@ public sealed partial class AutoBuildCore : PCore<AutoBuildSettings>, IPluginSmo
                     preparationNames = stages.Select(stage => stage.Plan.Name).ToArray();
                     preparationNeeds = stages.Select(stage => BuildAnalyzer.AllGemNeeds(stage.Plan, catalog)).ToArray();
                 }
-                gemCounters = GemPlanner.CountBuildGems(preparationNeeds, game.Stock, Settings.EconomyMode);
+                gemCounters = GemPlanner.CountMissingStageGems(preparationNeeds, game.Stock, Settings.EconomyMode);
             }
             else gemCounters = [];
             UpdateSocketedGemMarkers(catalog);
@@ -643,7 +643,9 @@ public sealed partial class AutoBuildCore : PCore<AutoBuildSettings>, IPluginSmo
             stage.Plan.Name, stage.TargetLevel, passives = stage.Plan.Passives.Length, stage.Notes
         }).ToArray(),
         pobActiveStage = activeStage?.Plan.Name,
-        gemPreparation = preparationNames.Zip(gemCounters, (name, counters) => new { name, counters }).ToArray(),
+        gemPreparation = game == null || preparationNeeds == null ? null : preparationNames.Zip(
+            GemPlanner.CountBuildGems(preparationNeeds, game.Stock, Settings.EconomyMode), (name, counters) => new { name, counters }).ToArray(),
+        gemTracker = preparationNames.Zip(gemCounters, (name, counters) => new { name, counters }).ToArray(),
         clientVerified = clientVerification?.IsCompletedSuccessfully == true && clientVerification.Result,
         characterLevel = game?.Character.Level,
         characterAttributes = game?.Character,

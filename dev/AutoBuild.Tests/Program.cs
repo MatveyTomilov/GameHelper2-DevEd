@@ -116,6 +116,22 @@ var withExtra = GemPlanner.CountBuildGems(
     [Blank("rank-three", 3, GemKind.Support), Blank("rank-one", 1, GemKind.Support)], economy: true);
 Check(withExtra.All(build => build.Single().Available == 1), "spare gems fill later builds after the first is covered");
 
+GemNeed[][] trackerStages = [[Need("first", 7, NeedStage.Future)], [Need("next", 7, NeedStage.Future)]];
+var collectedGem = Ready("ready-once", GemLocation.Equipped, 7);
+GemCounter[][] Missing(params GemStock[] stock) => GemPlanner.CountMissingStageGems(trackerStages, stock, economy: true);
+Check(Missing(collectedGem).All(stage => stage.Length == 0),
+    "an exact finished gem hides its row across successive stages");
+Check(Missing().All(stage => stage is [{ Available: 0, Required: 1 }]) &&
+    Missing(Blank("uncut", 7), Ready("wrong", GemLocation.Inventory, 8, ordinary with { Id = "wrong-gem" }),
+        Ready("underlevel", GemLocation.Inventory, 6)).All(stage => stage is [{ Available: 0, Required: 1 }]),
+    "a lost, uncut, different or below-level gem leaves the missing row visible");
+Check(Missing(collectedGem with { Confidence = StockConfidence.LastKnown }).All(stage => stage.Length == 1) &&
+    Missing(collectedGem with { Location = GemLocation.Stash }).All(stage => stage.Length == 0),
+    "only confirmed finished stock can hide the row");
+Check(GemPlanner.CountMissingStageGems([[Need("first", 7, NeedStage.Future), Need("second", 7, NeedStage.Future)]],
+    [collectedGem, collectedGem], economy: true)[0] is [{ Available: 1, Required: 2 }],
+    "a group stays visible when only one physical copy covers two links in the same stage");
+
 var futureSkill = ordinary with { Id = "future-skill", Minimum = 8 };
 var offPlan = ordinary with { Id = "off-plan" };
 var marked = GemPlanner.UnusedEquippedGems(
