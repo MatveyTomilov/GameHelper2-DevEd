@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Plugins/CampaignGearAdvisor/CampaignGearAdvisor.csproj" />
+    <ProjectReference Include="../../GameHelper/GameHelper.csproj" Condition="'$(GameHelperRuntime)' == ''" />
+    <Reference Include="GameHelper" HintPath="$(GameHelperRuntime)/GameHelper.dll" Condition="'$(GameHelperRuntime)' != ''" />
+  </ItemGroup>
+</Project>

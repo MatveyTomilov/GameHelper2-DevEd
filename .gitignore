@@ -6,6 +6,7 @@
 /GameOffsets/
 /Launcher/
 /Plugins/*
+!/Plugins/CampaignGearAdvisor/
 !/Plugins/ExchangeTrader/
 !/Plugins/Radar/
 /Plugins/Radar/*

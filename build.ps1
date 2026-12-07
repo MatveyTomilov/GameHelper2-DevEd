@@ -50,6 +50,7 @@ try {
     $pins = Get-Content -LiteralPath 'dev/sources.json' -Raw | ConvertFrom-Json
     $targets = [Collections.Generic.List[string]]::new()
     $targets.Add('GameOverlay.sln')
+    $targets.Add('Plugins/CampaignGearAdvisor/CampaignGearAdvisor.csproj')
     $targets.Add('dev/SignatureCheck/SignatureCheck.csproj')
     $targets.Add('dev/McpRelay/McpRelay.csproj')
     foreach ($plugin in $pins.plugins) {
@@ -83,7 +84,7 @@ try {
     $parent = [IO.Directory]::CreateDirectory((Join-Path $PWD.Path 'artifacts/build')).FullName
     $pending = Join-Path $parent ".$id"
     [void] [IO.Directory]::CreateDirectory($pending)
-    $plugins = @('Atlas2', 'AutoHotKeyTrigger', 'ExchangeTrader', 'HealthBars', 'LootValue',
+    $plugins = @('Atlas2', 'AutoHotKeyTrigger', 'CampaignGearAdvisor', 'ExchangeTrader', 'HealthBars', 'LootValue',
         'PreloadAlert', 'Radar', 'RitualWispAlert') + @($pins.plugins.name)
     foreach ($name in $plugins) {
         if (-not (Test-Path -LiteralPath (Join-Path $runtime "Plugins/$name/$name.dll") -PathType Leaf)) {
