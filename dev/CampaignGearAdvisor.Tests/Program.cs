@@ -60,6 +60,10 @@ var unearth = caster with { Skill = catalog.Skills["UnearthPlayer"], GemLevel = 
 Check(Compare(Base("Ring", ("spell_damage_+%", 20)), unearth).Dps > 0, "spell damage scales the Unearth hit");
 Check(Compare(Base("Ring", ("minion_damage_+%", 20)), unearth).Dps == 0, "construct damage does not scale the Unearth hit");
 Check(Compare(Base("Ring", ("minion_skill_gem_level_+", 1)), unearth).Dps > 0, "minion gem level increases the Unearth gem level");
+string[] known = ["GrimPillarsPlayer", "UnearthPlayer"];
+Check(ActionBar.Select("", "UnearthPlayer", known) == "UnearthPlayer", "auto follows HUD slot three even with Grim Pillars available");
+Check(ActionBar.Select("", "", known) == "", "empty or unsupported binding keeps DPS unknown");
+Check(ActionBar.Select("GrimPillarsPlayer", "UnearthPlayer", known) == "GrimPillarsPlayer", "manual selection overrides slot three");
 System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(DevEdReader).TypeHandle);
 Check(DevEdReader.ItemOffset > 0, "installed DevEd inventory and UI reader bindings");
 Console.WriteLine($"{passed} checks passed.");

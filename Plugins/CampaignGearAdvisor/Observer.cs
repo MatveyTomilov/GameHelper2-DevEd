@@ -57,6 +57,12 @@ internal sealed class Observer(Catalog catalog, AdvisorSettings settings)
     {
         var state = Core.States.InGameStateObject;
         var ui = state.GameUi;
+        var thirdSlot = settings.MainSkill.Length == 0 ? ActionBar.ThirdSkill(ui.Address, catalog) : "";
+        if (settings.MainSkill.Length == 0)
+        {
+            if (thirdSlot.Length > 0 && thirdSlot != Selected) Console.WriteLine($"[CampaignGearAdvisor] HUD slot 3: {thirdSlot}");
+            Selected = thirdSlot;
+        }
         var panels = new List<(nint Address, string Title)>();
         foreach (var panel in new[] { ui.LeftPanel, ui.RightPanel })
             if (panel.IsVisible) panels.Add((panel.Address, DevEdReader.Text(DevEdReader.At(panel.Address, 1))));
@@ -98,12 +104,10 @@ internal sealed class Observer(Catalog catalog, AdvisorSettings settings)
         var skillMap = player.TryGetComponent<Actor>(out var actor) ? actor.ActiveSkills.ToArray() : [];
         RefreshSockets(table);
         SkillIds = skillMap.Select(p => SkillSockets.Canonical(p.Key, sockets)).Concat(sockets.Select(s => s.Effect))
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        var available = SkillIds.Where(id => Resolve(id) is { } s && (s.Tags.Contains("attack") || s.Tags.Contains("spell") || s.Tags.Contains("minion"))).ToArray();
-        KnownSkillCount = available.Length;
-        string? selected = settings.MainSkill.Length > 0 ? SkillIds.FirstOrDefault(id => id == SkillSockets.Canonical(settings.MainSkill, sockets)) :
-            available.FirstOrDefault(id => id is "GrimPillars" or "GrimPillarsPlayer") is { } grim ? grim : available.FirstOrDefault(id => !id.Contains("Default", StringComparison.OrdinalIgnoreCase));
-        Selected = selected ?? "";
+            .Concat(thirdSlot.Length == 0 ? [] : new[] { thirdSlot }).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        KnownSkillCount = SkillIds.Count(id => Resolve(id) is { } s && (s.Tags.Contains("attack") || s.Tags.Contains("spell") || s.Tags.Contains("minion")));
+        string selected = ActionBar.Select(SkillSockets.Canonical(settings.MainSkill, sockets), thirdSlot, SkillIds);
+        Selected = selected;
         var totals = new Dictionary<GameStats, int>();
         lock (stats.StatsChangedByItems) foreach (var kv in stats.StatsChangedByItems) totals[kv.Key] = kv.Value;
         // Entity.TryGetStatValue gives the live action/buff snapshot precedence over the equipment snapshot.
