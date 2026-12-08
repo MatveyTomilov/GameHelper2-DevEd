@@ -21,7 +21,7 @@ internal record Gear(GearBase Base, SortedDictionary<string, double> Rolls, int 
 
 internal record Character(int Level, double Pool, int? Str, int? Dex, int? Int, int?[] Res, int?[] Caps,
     double? Movement, Skill? Skill, bool Totem, int WeaponSet, int GemLevel = 0, int? TotalDamage = null, int? TotalSpeed = null);
-internal readonly record struct Change(double? Dps, double? Ehp, double? Ms, bool Restricted)
+internal readonly record struct Change(double? Dps, double? Ehp, double? Ms, bool Restricted, bool EhpDirectionOnly = false)
 {
     internal static Change Unknown => new(null, null, null, false);
 }
@@ -72,17 +72,24 @@ internal static class GearModel
             }
             double Delta(Func<Gear, double> f) => f(item) - removed.Sum(f);
             double pool = Delta(g => g.V("base_maximum_life") * settings.LifeWeight +
-                LocalDefence(g, "shield") * settings.ShieldWeight + LocalDefence(g, "armour") * settings.ArmourWeight +
+                (LocalDefence(g, "shield") + g.V("base_maximum_energy_shield")) * settings.ShieldWeight + LocalDefence(g, "armour") * settings.ArmourWeight +
                 LocalDefence(g, "evasion") * settings.EvasionWeight);
             double? ehp = c.Pool > 0 ? 1 + pool / c.Pool : null;
             double mitigationDelta = 0;
+            bool mayRaiseEhp = false, mayLowerEhp = false;
             for (int i = 0; i < Elements.Length; i++)
             {
                 var e = Elements[i];
                 double res = Delta(g => g.V($"base_{e}_damage_resistance_%") + (i < 3 ? g.V("base_resist_all_elements_%") : 0));
                 double cap = Delta(g => g.V($"base_maximum_{e}_damage_resistance_%"));
-                if (res == 0 && cap == 0) continue;
-                if (c.Res[i] is not int current) { ehp = null; continue; }
+                if (settings.ResistWeight == 0 || (res == 0 && cap == 0)) continue;
+                if (c.Res[i] is not int current)
+                {
+                    // Capping can erase a gain or loss. Changes of the same sign cannot reverse it.
+                    mayRaiseEhp |= res > 0 || cap > 0;
+                    mayLowerEhp |= res < 0 || cap < 0;
+                    continue;
+                }
                 int limit = c.Caps[i] ?? 75;
                 double before = Math.Min(current, limit), after = Math.Min(current + res, Math.Min(90, limit + cap));
                 mitigationDelta += settings.ResistWeight * .16 * ((100 - after) / (100 - before) - 1);
@@ -105,7 +112,15 @@ internal static class GearModel
             }
             double? movement = Unknown(k => k.StartsWith("?*") || k.Contains("movement")) ? null :
                 !double.IsFinite(ms) ? null : ms == 0 ? 0 : ms * 100 / Math.Max(1, 100 + (c.Movement ?? worn.Values.OfType<Gear>().Sum(g => g.Base.Penalty + g.V("base_movement_velocity_+%"))));
-            return new(dps, ehp, movement, blocked);
+            bool directionOnly = mayRaiseEhp || mayLowerEhp;
+            if (directionOnly)
+            {
+                double threshold = Math.Max(0.000001, settings.Threshold);
+                bool definiteGain = !mayLowerEhp && ehp >= threshold;
+                bool definiteLoss = !mayRaiseEhp && ehp <= -threshold;
+                if (!definiteGain && !definiteLoss) ehp = null;
+            }
+            return new(dps, ehp, movement, blocked, directionOnly && ehp.HasValue);
         }
     }
 
