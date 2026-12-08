@@ -27,6 +27,7 @@ public sealed class HighlightedItemsCore : PCore<HighlightSettings>, IGameInputA
     bool IGameInputActivity.IsGameInputActive => Running;
     private FileInfo SettingsFile => new(Path.Combine(DllDirectory, "config", "settings.json"));
 
+    public override string DisplayName => "Stash Mover";
     public override string GetDescription() => PluginText.T("plugin.description", "Ctrl-click the slots of the backpack or open stash tab.");
     public override void OnEnable(bool isGameOpened)
     {
