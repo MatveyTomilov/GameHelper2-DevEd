@@ -53,6 +53,7 @@ patch-day.ps1
 preflight.ps1
 recover.ps1
 start.ps1
+Plugins/CampaignGearAdvisor/ActionBar.cs
 Plugins/CampaignGearAdvisor/AdvisorSettings.cs
 Plugins/CampaignGearAdvisor/CampaignGearAdvisor.csproj
 Plugins/CampaignGearAdvisor/CampaignGearAdvisorCore.cs

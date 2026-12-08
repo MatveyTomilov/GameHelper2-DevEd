@@ -36,9 +36,11 @@ public sealed class CampaignGearAdvisorCore : PCore<AdvisorSettings>, IPluginSmo
         void Flag(string key, ref bool flag) => changed |= ImGui.Checkbox(PluginText.Title(key, key, "CGA" + key), ref flag);
         void Slider(string key, ref float value, float min, float max) => changed |= ImGui.SliderFloat(PluginText.Title(key, key, "CGA" + key), ref value, min, max, max < 1 ? "%.3f" : "%.1f");
         string Display(string id) => observer?.Resolve(id)?.Name ?? id;
-        if (ImGui.BeginCombo(PluginText.Title("Skill", "Skill", "CGASkill"), Settings.MainSkill == "" ? PluginText.T("Auto", "Auto") : Display(Settings.MainSkill)))
+        string auto = PluginText.T("Auto", "Auto") + " (3)";
+        string autoPreview = observer?.Selected is { Length: > 0 } selected ? auto + " · " + Display(selected) : auto + " · ?";
+        if (ImGui.BeginCombo(PluginText.Title("Skill", "Skill", "CGASkill"), Settings.MainSkill == "" ? autoPreview : Display(Settings.MainSkill)))
         {
-            if (ImGui.Selectable(PluginText.T("Auto", "Auto"), Settings.MainSkill == "")) { Settings.MainSkill = ""; changed = true; }
+            if (ImGui.Selectable(auto, Settings.MainSkill == "")) { Settings.MainSkill = ""; changed = true; }
             foreach (var id in observer?.SkillIds ?? [])
                 if (ImGui.Selectable(Display(id) + "###" + id, id == Settings.MainSkill)) { Settings.MainSkill = id; changed = true; }
             ImGui.EndCombo();
