@@ -21,25 +21,30 @@ internal sealed class Observer(Catalog catalog, AdvisorSettings settings)
     internal string[] Titles = [];
     internal int Equipped, Reads, Evaluations, Cycles, KnownSkillCount;
     internal string Selected = "";
-    internal Skill? Resolve(string id) => catalog.Skills.GetValueOrDefault(id) ?? catalog.Skills.GetValueOrDefault(id + "Player");
+    internal Skill? Resolve(string id)
+    {
+        var canonical = SkillSockets.Canonical(id, sockets);
+        return catalog.Skills.GetValueOrDefault(canonical) ?? catalog.Skills.GetValueOrDefault(canonical + "Player");
+    }
     internal int VendorCount, VisibleCount;
 
     internal string[] Baseline = [], Examples = [];
     private readonly Dictionary<nint, (string Item, string Context, Change Result)> cache = [];
     private readonly Dictionary<nint, (ItemStruct Header, long Expiry, Gear? Item)> decoded = [];
-    private (string Skill, nint Inventory, int Revision, long Expires, int Level, bool Totem) socketCache;
-    internal void Clear() { Markers.Clear(); cache.Clear(); decoded.Clear(); SkillIds = []; Titles = []; Baseline = []; Examples = []; VisibleCount = VendorCount = 0; VendorRoot = 0; socketCache = default; }
-    private (int Level, bool Totem) ReadSocket(InventoryArrayStruct[] table)
+    private (nint Inventory, int Revision, long Expires) socketCache;
+    private SkillSockets.Entry[] sockets = [];
+    internal void Clear() { Markers.Clear(); cache.Clear(); decoded.Clear(); SkillIds = []; Titles = []; Baseline = []; Examples = []; VisibleCount = VendorCount = 0; VendorRoot = 0; socketCache = default; sockets = []; }
+    private void RefreshSockets(InventoryArrayStruct[] table)
     {
-        var inv = table.FirstOrDefault(r => r.InventoryId == 47).InventoryPtr0;
-        if (inv == 0 || !DevEdReader.TryRead<InventoryStruct>(inv, out var header)) return default;
-        var t = Environment.TickCount64;
-        if (socketCache.Skill != Selected || socketCache.Inventory != inv || socketCache.Revision != header.ServerRequestCounter || t >= socketCache.Expires)
+        var rows = table.Where(r => r.InventoryId == 47).Take(2).ToArray();
+        if (rows.Length != 1 || !DevEdReader.TryRead<InventoryStruct>(rows[0].InventoryPtr0, out var header))
         {
-            var sample = SkillSockets.Selected(table, catalog, Selected);
-            socketCache = (Selected, inv, header.ServerRequestCounter, t + 1800, sample.Level, sample.Totem);
+            sockets = []; socketCache = default; return;
         }
-        return (socketCache.Level, socketCache.Totem);
+        var now = Environment.TickCount64;
+        if (socketCache.Inventory == rows[0].InventoryPtr0 && socketCache.Revision == header.ServerRequestCounter && now < socketCache.Expires) return;
+        sockets = SkillSockets.Read(rows[0], catalog);
+        socketCache = (rows[0].InventoryPtr0, header.ServerRequestCounter, now + 1800);
     }
     internal static Surface? PanelType(string title) => title.Trim().ToLowerInvariant() switch
     {
@@ -91,10 +96,12 @@ internal sealed class Observer(Catalog catalog, AdvisorSettings settings)
             }
         }
         var skillMap = player.TryGetComponent<Actor>(out var actor) ? actor.ActiveSkills.ToArray() : [];
-        SkillIds = skillMap.Select(p => p.Key).Order(StringComparer.Ordinal).ToArray();
+        RefreshSockets(table);
+        SkillIds = skillMap.Select(p => SkillSockets.Canonical(p.Key, sockets)).Concat(sockets.Select(s => s.Effect))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var available = SkillIds.Where(id => Resolve(id) is { } s && (s.Tags.Contains("attack") || s.Tags.Contains("spell") || s.Tags.Contains("minion"))).ToArray();
         KnownSkillCount = available.Length;
-        string? selected = settings.MainSkill.Length > 0 ? SkillIds.FirstOrDefault(id => id == settings.MainSkill) :
+        string? selected = settings.MainSkill.Length > 0 ? SkillIds.FirstOrDefault(id => id == SkillSockets.Canonical(settings.MainSkill, sockets)) :
             available.FirstOrDefault(id => id is "GrimPillars" or "GrimPillarsPlayer") is { } grim ? grim : available.FirstOrDefault(id => !id.Contains("Default", StringComparison.OrdinalIgnoreCase));
         Selected = selected ?? "";
         var totals = new Dictionary<GameStats, int>();
@@ -107,10 +114,11 @@ internal sealed class Observer(Catalog catalog, AdvisorSettings settings)
         int?[] caps = [Stat(GameStats.maximum_fire_damage_resistance_percentage,1,90),Stat(GameStats.maximum_cold_damage_resistance_percentage,1,90),
             Stat(GameStats.maximum_lightning_damage_resistance_percentage,1,90),Stat(GameStats.maximum_chaos_damage_resistance_percentage,1,90)];
         yield return 0;
-        var socket = ReadSocket(table);
+        var matches = sockets.Where(s => s.Effect == Selected || s.Effect == Selected + "Player").ToArray();
+        var socket = matches.Length == 1 ? matches[0] : default;
         var selectedSkill = Resolve(Selected);
         bool attack = selectedSkill?.Tags.Contains("attack") == true;
-        var offense = selectedSkill?.Tags.Contains("minion") == true ? GameStats.minion_damage_positive_percentage :
+        var offense = selectedSkill?.UsesMinionDamage == true ? GameStats.minion_damage_positive_percentage :
             attack ? GameStats.attack_damage_positive_percentage : GameStats.spell_damage_positive_percentage;
         var c = new Character(details.Level, life.Health.Unreserved + life.EnergyShield.Total, Stat(GameStats.strength, 1, 3000),
             Stat(GameStats.dexterity, 1, 3000), Stat(GameStats.intelligence, 1, 3000), res, caps,

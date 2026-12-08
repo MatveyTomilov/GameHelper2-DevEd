@@ -111,7 +111,7 @@ internal static class GearModel
 
     private static bool MightChangeUnmodelledDamage(string key, Skill skill, bool totem)
     {
-        bool minion = skill.Tags.Contains("minion");
+        bool minion = skill.UsesMinionDamage;
         if (key.Contains("minion") != minion && (minion || key.Contains("minion"))) return false;
         if (key.Contains("totem") && !totem && !skill.Tags.Contains("totem")) return false;
         if (key.Contains("attack") && !skill.Tags.Contains("attack") && !minion && !key.Contains("spell_and_attack")) return false;
@@ -139,7 +139,7 @@ internal static class GearModel
     private static double? Damage(Gear item, Slot target, List<Gear> removed, IReadOnlyDictionary<Slot, Gear?> worn, Character c, AdvisorSettings settings)
     {
         var tags = c.Skill!.Tags;
-        bool minion = tags.Contains("minion"), attack = tags.Contains("attack") && !minion, spell = tags.Contains("spell") && !minion;
+        bool minion = c.Skill.UsesMinionDamage, attack = tags.Contains("attack") && !minion, spell = tags.Contains("spell") && !minion;
         if (!attack && !spell && !minion) return null;
         var before = worn.Values.OfType<Gear>().ToArray();
         var after = before.ToList();
@@ -160,6 +160,7 @@ internal static class GearModel
             double speed = minion ? Sum("minion_attack_and_cast_speed_+%") : Sum(attack ? "attack_speed_+%" : "base_cast_speed_+%");
             if (!minion && c.TotalSpeed is int rate) speed += rate - before.Sum(g => g.V(attack ? "attack_speed_+%" : "base_cast_speed_+%"));
             double level = Sum("all_skill_gem_level_+") + Sum(minion ? "minion_skill_gem_level_+" : attack ? "attack_skill_gem_level_+" : "spell_skill_gem_level_+");
+            if (!minion && tags.Contains("minion")) level += Sum("minion_skill_gem_level_+");
             double crit = minion ? 0 : Sum("critical_strike_chance_+%") + (spell ? Sum("spell_critical_strike_chance_+%") : 0);
             double critChance = minion ? 0 : attack ? weapon?.Base.Crit ?? 0 : c.Skill.Crit;
             double baseHit = 1;

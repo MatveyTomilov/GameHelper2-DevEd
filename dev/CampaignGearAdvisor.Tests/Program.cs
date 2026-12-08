@@ -54,6 +54,12 @@ Check(Observer.PanelType("Inventory") == Surface.Bag && Observer.PanelType("Buy 
 Check(Observer.BagRect(new(100, 200), new(40, 40), 10, 2, 12, 5, out var pos, out var size) &&
     pos == new System.Numerics.Vector2(500, 280) && size == new System.Numerics.Vector2(80, 120), "backpack multi-cell equipment position");
 Check(!Observer.BagRect(default, new(40, 40), 11, 2, 13, 5, out _, out _), "reject out-of-bounds backpack slot");
+SkillSockets.Entry[] socketed = [new("UnearthPlayer", 1, false)];
+Check(SkillSockets.Canonical("BoneCone", socketed) == "UnearthPlayer" && SkillSockets.Canonical("BoneCone", []) == "BoneCone", "resolve BoneCone only with equipped Unearth");
+var unearth = caster with { Skill = catalog.Skills["UnearthPlayer"], GemLevel = 1, Totem = false };
+Check(Compare(Base("Ring", ("spell_damage_+%", 20)), unearth).Dps > 0, "spell damage scales the Unearth hit");
+Check(Compare(Base("Ring", ("minion_damage_+%", 20)), unearth).Dps == 0, "construct damage does not scale the Unearth hit");
+Check(Compare(Base("Ring", ("minion_skill_gem_level_+", 1)), unearth).Dps > 0, "minion gem level increases the Unearth gem level");
 System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(DevEdReader).TypeHandle);
 Check(DevEdReader.ItemOffset > 0, "installed DevEd inventory and UI reader bindings");
 Console.WriteLine($"{passed} checks passed.");
