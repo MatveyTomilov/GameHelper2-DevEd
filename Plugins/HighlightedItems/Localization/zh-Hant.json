@@ -1,0 +1,8 @@
+{
+  "plugin.description": "依序按住 Ctrl 點擊背包或目前倉庫頁的格子。",
+  "protected": "受保護的背包格子",
+  "cancel": "按 Esc 或右鍵停止",
+  "openStash": "打開倉庫並等待倉庫頁載入。",
+  "withdraw": "移入背包",
+  "deposit": "移入倉庫"
+}

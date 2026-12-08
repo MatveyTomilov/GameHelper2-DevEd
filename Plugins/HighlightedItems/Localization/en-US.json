@@ -1,0 +1,8 @@
+{
+  "plugin.description": "Ctrl-click the slots of the backpack or open stash tab.",
+  "protected": "Protected backpack cells",
+  "cancel": "Esc / right click to stop",
+  "openStash": "Open your stash and wait for the tab to load.",
+  "withdraw": "To backpack",
+  "deposit": "To stash"
+}

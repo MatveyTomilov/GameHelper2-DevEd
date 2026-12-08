@@ -1,0 +1,8 @@
+{
+  "plugin.description": "Effectue un Ctrl+clic sur les cases du sac ou de l’onglet de réserve ouvert.",
+  "protected": "Cases protégées du sac",
+  "cancel": "Échap ou clic droit pour arrêter",
+  "openStash": "Ouvrez la réserve et attendez le chargement de l’onglet.",
+  "withdraw": "Vers le sac",
+  "deposit": "Vers la réserve"
+}

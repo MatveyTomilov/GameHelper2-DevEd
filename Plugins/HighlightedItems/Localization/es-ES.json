@@ -1,0 +1,8 @@
+{
+  "plugin.description": "Hace Ctrl+clic en las casillas del inventario o de la pestaña abierta del alijo.",
+  "protected": "Casillas protegidas del inventario",
+  "cancel": "Esc o clic derecho para detener",
+  "openStash": "Abre el alijo y espera a que se cargue la pestaña.",
+  "withdraw": "Al inventario",
+  "deposit": "Al alijo"
+}

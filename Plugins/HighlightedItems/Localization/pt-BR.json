@@ -1,0 +1,8 @@
+{
+  "plugin.description": "Usa Ctrl+clique nos espaços do inventário ou da aba aberta do baú.",
+  "protected": "Espaços protegidos do inventário",
+  "cancel": "Esc ou botão direito para parar",
+  "openStash": "Abra o baú e aguarde o carregamento da aba.",
+  "withdraw": "Para o inventário",
+  "deposit": "Para o baú"
+}

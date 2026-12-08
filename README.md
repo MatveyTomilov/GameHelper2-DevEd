@@ -6,6 +6,14 @@ GameHelper2 DevEd — независимая производная версия
 
 В релизах начиная с `v0.1.1` откройте **Общий → Обновить с GitHub и перезапустить**. GH2 проверит релиз, сохранит профиль и перезапустится из прежней папки. Для отката сохраняется одна предыдущая сборка. Gem Tracker находится в настройках плагина AutoBuild. [Последний релиз](https://github.com/MatveyTomilov/GameHelper2-DevEd/releases/latest)
 
+## Сборка релиза v0.1.4
+
+Для воспроизведения релиза используйте ревизию a117c3222cf56b5a3c07c37f9a936239e502fe05 в локальном репозитории полной сборки.
+
+```powershell
+./dev/build-local.ps1 -LocalSource 'E:/Gamegof/GameHelper2-DevEd-Local' -ReleaseSource 'a117c3222cf56b5a3c07c37f9a936239e502fe05'
+```
+
 ## Локальная сборка
 
 Требуются Windows x64, PowerShell 7.2+, .NET SDK из `global.json`, Git и локальная интеграционная копия `GameHelper2-DevEd-Local` на базе `402f978`. Сценарий собирает отсоединённый worktree в `artifacts/local-build` и выдаёт путь к Release и SHA‑256.

@@ -1,0 +1,8 @@
+{
+  "plugin.description": "소지품이나 열린 보관함 탭의 칸을 Ctrl+클릭합니다.",
+  "protected": "보호할 소지품 칸",
+  "cancel": "Esc 또는 우클릭으로 중지",
+  "openStash": "보관함을 열고 탭이 로드될 때까지 기다리세요.",
+  "withdraw": "소지품으로",
+  "deposit": "보관함으로"
+}

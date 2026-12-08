@@ -1,0 +1,8 @@
+{
+  "plugin.description": "Klickt mit gedrückter Strg-Taste auf die Felder des Inventars oder des geöffneten Truhenfachs.",
+  "protected": "Geschützte Inventarfelder",
+  "cancel": "Mit Esc oder Rechtsklick stoppen",
+  "openStash": "Öffne die Truhe und warte, bis das Fach geladen ist.",
+  "withdraw": "Ins Inventar",
+  "deposit": "In die Truhe"
+}
