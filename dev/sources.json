@@ -2,7 +2,7 @@
   "core": { "url": "https://github.com/Gordin/GameHelper2", "tag": "v2.9.0", "commit": "3f1b541cb7122ab4a710529c7780a85a75b1fde7" },
   "plugins": [
     { "name": "McpBridge", "url": "https://github.com/yokkenUA/McpBridge.git", "commit": "61ea02ddace650c6c4cd19b769a6ade9a7a2e5e9", "patch": "dev/mcp-bridge.patch" },
-    { "name": "RunecraftHelper", "url": "https://github.com/yokkenUA/RunecraftHelper.git", "commit": "7502fba6b316e606e9ab922acc6930987bf03d4d" }
+    { "name": "RunecraftHelper", "url": "https://github.com/yokkenUA/RunecraftHelper.git", "commit": "468f29a948bc6026ec02723e7f07a851a99681a3" }
   ],
   "reviewed": [
     { "url": "https://github.com/gahehe/GameHelper2Fork", "commit": "00881841b36c9fad4ee19653a00d9a9e4b250a01" },
